@@ -63,6 +63,9 @@ enum Cmd {
         /// Nombre de locuteurs (sinon estimé).
         #[arg(long)]
         speakers: Option<usize>,
+        /// Isoler les voix (retirer musique et bruitages) avant la transcription.
+        #[arg(long)]
+        isolate: bool,
     },
     /// (Ré)identifie les locuteurs d'un projet existant.
     Speakers {
@@ -135,7 +138,7 @@ fn main() -> Result<()> {
             pm.save_png(&out)?;
             println!("{}", out.display());
         }
-        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu, no_align, no_cuts, no_speakers, speakers } => {
+        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu, no_align, no_cuts, no_speakers, speakers, isolate } => {
             use rythmo_engine::{analyze, models::WhisperModel, AnalyzeOptions};
             let t0 = std::time::Instant::now();
             let opts = AnalyzeOptions {
@@ -150,6 +153,7 @@ fn main() -> Result<()> {
                 cuts: !no_cuts,
                 speakers: !no_speakers,
                 num_speakers: speakers,
+                isolate_voices: isolate,
             };
             let mut last = String::new();
             let p = analyze(&opts, |stage| {

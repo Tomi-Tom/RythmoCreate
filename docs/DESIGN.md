@@ -19,7 +19,9 @@ Non-objectifs (v1) : adaptation/traduction automatique VO→VF, collaboration en
 film.mkv ──ffmpeg──▶ audio 16 kHz mono (piste choisie : VF ou VO)
    │
    ├─▶ VAD (Silero, ONNX)          → zones de parole (évite les hallucinations dans les silences)
-   ├─▶ [option] séparation voix (MDX-Net ONNX) → voix isolée de la musique / bruitages
+   ├─▶ [option] isolation des voix (UVR MDX-Net Voc_FT, ONNX, STFT/iSTFT en Rust, en flux)
+   │      → voix isolée de la musique / bruitages (mesuré : SI-SDR −9,8 → +13,7 dB ;
+   │        écart de transcription 44 % → 12 % sur voix + musique)
    ├─▶ ASR Whisper (whisper.cpp via whisper-rs, CUDA si dispo) → segments + mots (timestamps DTW)
    ├─▶ Alignement forcé CTC (wav2vec2 ONNX, Viterbi en Rust) → bornes par mot ~20-50 ms
    └─▶ Locuteurs : empreinte vocale par réplique (WeSpeaker ResNet34, fbank Kaldi en Rust)
@@ -79,7 +81,7 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 3. **M3** — alignement forcé CTC (précision mot) + détection des plans. ✅
 4. **M4** — application egui : lecture, timeline éditable, options, aperçu. ✅ (première version)
 5. **M5** — identification des locuteurs ✅ (test 3 voix alternées : 17/17 répliques bien attribuées, nombre de voix
-   estimé correctement ; voix unique → 1 locuteur). Reste : séparation voix/musique, packaging Windows/Linux.
+   estimé correctement ; voix unique → 1 locuteur). Isolation des voix ✅. Reste : packaging Windows/Linux.
 
 ## Long terme
 
@@ -97,4 +99,5 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 | VAD             | Silero VAD v5.1.2 (ggml)                           | MIT        |
 | Alignement FR   | jonatasgrosman/wav2vec2-large-xlsr-53-french (ONNX int8) | Apache-2.0 |
 | Alignement EN   | facebook/wav2vec2-base-960h (ONNX int8)            | Apache-2.0 |
+| Isolation voix  | UVR-MDX-NET-Voc_FT (ONNX, via sherpa-onnx)          | MIT (UVR)  |
 | Locuteurs       | WeSpeaker ResNet34-LM VoxCeleb (ONNX, via sherpa-onnx) | Apache-2.0 (code) / VoxCeleb |

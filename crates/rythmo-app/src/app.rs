@@ -45,6 +45,7 @@ struct AnalyzeSettings {
     cuts: bool,
     speakers: bool,
     num_speakers: Option<usize>,
+    isolate: bool,
     scope: Scope,
 }
 
@@ -113,7 +114,7 @@ impl RythmoApp {
             redo: Vec::new(),
             waveform: None,
             job: None,
-            analyze: AnalyzeSettings { open: false, model: WhisperModel::LargeV3Turbo, language: "fr", gpu: true, align: true, cuts: true, speakers: true, num_speakers: None, scope: Scope::Whole },
+            analyze: AnalyzeSettings { open: false, model: WhisperModel::LargeV3Turbo, language: "fr", gpu: true, align: true, cuts: true, speakers: true, num_speakers: None, isolate: false, scope: Scope::Whole },
             export: ExportSettings { burned: true, band: true, scope: Scope::Whole, encoder: Encoder::Auto },
             toasts: Vec::new(),
             focus_word_text: false,
@@ -372,6 +373,7 @@ impl RythmoApp {
             cuts: self.analyze.cuts,
             speakers: self.analyze.speakers,
             num_speakers: self.analyze.num_speakers,
+            isolate_voices: self.analyze.isolate,
         };
         self.job = Some((Job::analyze(opts), JobKind::Analyze { range }));
         self.analyze.open = false;
@@ -764,6 +766,8 @@ impl RythmoApp {
             });
             theme::row(ui, "Options", |ui| {
                 ui.vertical(|ui| {
+                    ui.checkbox(&mut self.analyze.isolate, "Isoler les voix (musique, bruitages)")
+                        .on_hover_text("Retire la musique et les effets avant la transcription. Recommandé pour les films ; lent sans GPU (~0,5× temps réel).");
                     ui.checkbox(&mut self.analyze.align, "Calage précis mot par mot");
                     ui.checkbox(&mut self.analyze.cuts, "Détection des changements de plan");
                     ui.checkbox(&mut self.analyze.gpu, "Accélération GPU si disponible");

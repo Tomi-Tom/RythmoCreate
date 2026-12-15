@@ -3,7 +3,8 @@
 
 use crate::align::{model_for, Aligner};
 use crate::audio;
-use crate::media::detect_cuts;
+use crate::media::{detect_cuts, probe};
+use crate::separate::{isolate_voices, Separator};
 use crate::models::WhisperModel;
 use crate::speakers::{diarize, SpeakerModel};
 use crate::transcribe::{transcribe, Progress, TranscribeOptions};
@@ -25,6 +26,8 @@ pub struct AnalyzeOptions {
     pub cuts: bool,
     /// Identifier les locuteurs.
     pub speakers: bool,
+    /// Isoler les voix (retirer musique et bruitages) avant la transcription.
+    pub isolate_voices: bool,
     /// Nombre de locuteurs imposé (`None` = estimation automatique).
     pub num_speakers: Option<usize>,
 }
@@ -42,6 +45,7 @@ impl Default for AnalyzeOptions {
             align: true,
             cuts: true,
             speakers: true,
+            isolate_voices: false,
             num_speakers: None,
         }
     }
@@ -51,6 +55,7 @@ impl Default for AnalyzeOptions {
 #[derive(Debug, Clone)]
 pub enum Stage {
     ExtractAudio,
+    Isolate { fraction: f32 },
     Download { file: String, fraction: f32 },
     DetectSpeech,
     Transcribe { fraction: f32 },
@@ -63,6 +68,7 @@ impl Stage {
     pub fn label(&self) -> String {
         match self {
             Stage::ExtractAudio => "Extraction de l'audio…".into(),
+            Stage::Isolate { fraction } => format!("Isolation des voix ({:.0} %)", fraction * 100.0),
             Stage::Download { file, fraction } => format!("Téléchargement du modèle {file} ({:.0} %)", fraction * 100.0),
             Stage::DetectSpeech => "Détection de la parole…".into(),
             Stage::Transcribe { fraction } => format!("Transcription ({:.0} %)", fraction * 100.0),
@@ -73,7 +79,7 @@ impl Stage {
     }
     pub fn fraction(&self) -> Option<f32> {
         match self {
-            Stage::Download { fraction, .. } | Stage::Transcribe { fraction } | Stage::Align { fraction } | Stage::Speakers { fraction } => Some(*fraction),
+            Stage::Download { fraction, .. } | Stage::Transcribe { fraction } | Stage::Align { fraction } | Stage::Speakers { fraction } | Stage::Isolate { fraction } => Some(*fraction),
             _ => None,
         }
     }
@@ -91,7 +97,21 @@ pub fn analyze(opts: &AnalyzeOptions, mut progress: impl FnMut(Stage) -> bool) -
     if !report(Stage::ExtractAudio) {
         bail!("annulé");
     }
-    let pcm = audio::extract_pcm(&opts.media, opts.audio_track, opts.start, opts.duration)?;
+    let pcm = if opts.isolate_voices {
+        let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+        let mut sep = Separator::load(threads, opts.use_gpu, |done, total| {
+            report(Stage::Download { file: crate::separate::MODEL_FILE.into(), fraction: frac(done, total) });
+        })?;
+        let total = match opts.duration {
+            Some(d) => d,
+            None => (probe(&opts.media)?.duration - opts.start).max(0.0),
+        };
+        isolate_voices(&mut sep, &opts.media, opts.audio_track, opts.start, opts.duration, total, |done, total| {
+            report(Stage::Isolate { fraction: (done / total.max(1e-6)).min(1.0) as f32 })
+        })?
+    } else {
+        audio::extract_pcm(&opts.media, opts.audio_track, opts.start, opts.duration)?
+    };
     let topts = TranscribeOptions {
         model: opts.model,
         language: opts.language.clone(),

@@ -10,7 +10,9 @@ fn main() {
         println!("sortie  {:?}", o);
     }
     if let Ok(m) = s.metadata() {
-        for k in ["framework", "language", "sample_rate", "output_dim", "normalize_samples", "feature_normalize_type", "comment", "url"] {
+        let keys: Vec<String> = m.custom_keys().unwrap_or_default();
+        println!("clés : {keys:?}");
+        for k in keys.iter().map(|s| s.as_str()) {
             if let Some(v) = m.custom(k) {
                 println!("meta {k} = {v}");
             }

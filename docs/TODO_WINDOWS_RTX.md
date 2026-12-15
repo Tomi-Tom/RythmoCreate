@@ -43,6 +43,11 @@ cocher au fur et à mesure, puis commit + push.
 - [ ] **Export** : vérifier que `Encoder::Auto` choisit bien NVENC et mesurer les images/s.
       Si le rendu de la bande (CPU, tiny-skia) devient le goulot, envisager un rendu GPU (wgpu).
 
+- [ ] **Isolation des voix** : vérifier que le CUDA EP accélère bien UVR-MDX-NET (CPU portable : ~0,55× temps réel) ;
+      mesurer la vitesse sur un film complet et l'activer par défaut si le GPU est détecté.
+- [ ] **Locuteurs** : tester sur un vrai film (beaucoup de personnages, voix proches, répliques courtes) et
+      ajuster `DEFAULT_THRESHOLD` dans `crates/rythmo-engine/src/speakers.rs` si besoin.
+
 ## 4. Validation sur un vrai film
 
 - [ ] Transcrire + aligner **un film complet** en VF : mesurer le temps total, la VRAM, la RAM

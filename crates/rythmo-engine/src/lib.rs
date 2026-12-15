@@ -6,6 +6,7 @@ pub mod export;
 pub mod media;
 pub mod models;
 pub mod pipeline;
+pub mod separate;
 pub mod speakers;
 pub mod transcribe;
 
