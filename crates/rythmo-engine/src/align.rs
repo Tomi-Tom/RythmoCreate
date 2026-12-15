@@ -43,7 +43,6 @@ pub fn model_for(lang: &str) -> Option<AlignModelSpec> {
 
 pub struct Aligner {
     session: Session,
-    _env: ort::environment::Environment,
     vocab: HashMap<char, usize>,
     blank: usize,
     word_sep: Option<usize>,
@@ -71,8 +70,8 @@ impl Aligner {
         let word_sep = raw.get("|").copied();
         let uppercase = vocab.contains_key(&'A') && !vocab.contains_key(&'a');
 
-        let env = ort::init().with_name("rythmo").build().map_err(|e| anyhow!("onnxruntime : {e}"))?;
-        let mut builder = Session::builder(&env).map_err(|e| anyhow!("{e}"))?.with_intra_threads(threads).map_err(|e| anyhow!("{e}"))?;
+        let env = models::ort_env()?;
+        let mut builder = Session::builder(env).map_err(|e| anyhow!("{e}"))?.with_intra_threads(threads).map_err(|e| anyhow!("{e}"))?;
         if use_gpu {
             #[cfg(feature = "cuda")]
             {
@@ -80,7 +79,7 @@ impl Aligner {
             }
         }
         let session = builder.commit_from_file(&model_path).map_err(|e| anyhow!("chargement {} : {e}", model_path.display()))?;
-        Ok(Aligner { session, _env: env, vocab, blank, word_sep, uppercase })
+        Ok(Aligner { session, vocab, blank, word_sep, uppercase })
     }
 
     /// Convertit un mot en indices de caractères du vocabulaire (accents retirés si inconnus).

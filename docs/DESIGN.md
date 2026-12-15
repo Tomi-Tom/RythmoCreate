@@ -22,7 +22,8 @@ film.mkv ──ffmpeg──▶ audio 16 kHz mono (piste choisie : VF ou VO)
    ├─▶ [option] séparation voix (MDX-Net ONNX) → voix isolée de la musique / bruitages
    ├─▶ ASR Whisper (whisper.cpp via whisper-rs, CUDA si dispo) → segments + mots (timestamps DTW)
    ├─▶ Alignement forcé CTC (wav2vec2 ONNX, Viterbi en Rust) → bornes par mot ~20-50 ms
-   └─▶ Locuteurs : embeddings voix + clustering → « Voix 1, Voix 2… » renommables
+   └─▶ Locuteurs : empreinte vocale par réplique (WeSpeaker ResNet34, fbank Kaldi en Rust)
+       + regroupement hiérarchique (lien moyen, cosinus) → « Locuteur 1, 2… » renommables
                                    ▼
                          projet .rythmo (JSON)
 ```
@@ -77,7 +78,8 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 2. **M2** — ASR Whisper + VAD → projet JSON à partir d'un film. ✅
 3. **M3** — alignement forcé CTC (précision mot) + détection des plans. ✅
 4. **M4** — application egui : lecture, timeline éditable, options, aperçu. ✅ (première version)
-5. **M5** — export complet (2 sorties), locuteurs, séparation voix, packaging Windows/Linux.
+5. **M5** — identification des locuteurs ✅ (test 3 voix alternées : 17/17 répliques bien attribuées, nombre de voix
+   estimé correctement ; voix unique → 1 locuteur). Reste : séparation voix/musique, packaging Windows/Linux.
 
 ## Long terme
 
@@ -95,3 +97,4 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 | VAD             | Silero VAD v5.1.2 (ggml)                           | MIT        |
 | Alignement FR   | jonatasgrosman/wav2vec2-large-xlsr-53-french (ONNX int8) | Apache-2.0 |
 | Alignement EN   | facebook/wav2vec2-base-960h (ONNX int8)            | Apache-2.0 |
+| Locuteurs       | WeSpeaker ResNet34-LM VoxCeleb (ONNX, via sherpa-onnx) | Apache-2.0 (code) / VoxCeleb |

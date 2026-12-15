@@ -5,6 +5,7 @@ use crate::align::{model_for, Aligner};
 use crate::audio;
 use crate::media::detect_cuts;
 use crate::models::WhisperModel;
+use crate::speakers::{diarize, SpeakerModel};
 use crate::transcribe::{transcribe, Progress, TranscribeOptions};
 use anyhow::{bail, Result};
 use rythmo_core::Project;
@@ -22,6 +23,10 @@ pub struct AnalyzeOptions {
     pub use_gpu: bool,
     pub align: bool,
     pub cuts: bool,
+    /// Identifier les locuteurs.
+    pub speakers: bool,
+    /// Nombre de locuteurs imposé (`None` = estimation automatique).
+    pub num_speakers: Option<usize>,
 }
 
 impl Default for AnalyzeOptions {
@@ -36,6 +41,8 @@ impl Default for AnalyzeOptions {
             use_gpu: true,
             align: true,
             cuts: true,
+            speakers: true,
+            num_speakers: None,
         }
     }
 }
@@ -48,6 +55,7 @@ pub enum Stage {
     DetectSpeech,
     Transcribe { fraction: f32 },
     Align { fraction: f32 },
+    Speakers { fraction: f32 },
     Cuts,
 }
 
@@ -59,12 +67,13 @@ impl Stage {
             Stage::DetectSpeech => "Détection de la parole…".into(),
             Stage::Transcribe { fraction } => format!("Transcription ({:.0} %)", fraction * 100.0),
             Stage::Align { fraction } => format!("Calage mot par mot ({:.0} %)", fraction * 100.0),
+            Stage::Speakers { fraction } => format!("Identification des locuteurs ({:.0} %)", fraction * 100.0),
             Stage::Cuts => "Détection des changements de plan…".into(),
         }
     }
     pub fn fraction(&self) -> Option<f32> {
         match self {
-            Stage::Download { fraction, .. } | Stage::Transcribe { fraction } | Stage::Align { fraction } => Some(*fraction),
+            Stage::Download { fraction, .. } | Stage::Transcribe { fraction } | Stage::Align { fraction } | Stage::Speakers { fraction } => Some(*fraction),
             _ => None,
         }
     }
@@ -103,6 +112,13 @@ pub fn analyze(opts: &AnalyzeOptions, mut progress: impl FnMut(Stage) -> bool) -
             report(Stage::Download { file: file.into(), fraction: frac(done, total) });
         })?;
         aligner.align_project(&mut project, &pcm, opts.start, |i, n| report(Stage::Align { fraction: i as f32 / n.max(1) as f32 }))?;
+    }
+    if opts.speakers && project.lines.len() > 1 {
+        let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+        let mut model = SpeakerModel::load(threads, |done, total| {
+            report(Stage::Download { file: crate::speakers::MODEL_FILE.into(), fraction: frac(done, total) });
+        })?;
+        diarize(&mut project, &mut model, &pcm, opts.start, opts.num_speakers, |i, n| report(Stage::Speakers { fraction: i as f32 / n.max(1) as f32 }))?;
     }
     if opts.cuts {
         if !report(Stage::Cuts) {

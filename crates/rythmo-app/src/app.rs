@@ -43,6 +43,8 @@ struct AnalyzeSettings {
     gpu: bool,
     align: bool,
     cuts: bool,
+    speakers: bool,
+    num_speakers: Option<usize>,
     scope: Scope,
 }
 
@@ -55,6 +57,7 @@ struct ExportSettings {
 
 enum JobKind {
     Analyze { range: Option<(f64, f64)> },
+    Speakers,
     Export { outputs: Vec<PathBuf> },
 }
 
@@ -110,7 +113,7 @@ impl RythmoApp {
             redo: Vec::new(),
             waveform: None,
             job: None,
-            analyze: AnalyzeSettings { open: false, model: WhisperModel::LargeV3Turbo, language: "fr", gpu: true, align: true, cuts: true, scope: Scope::Whole },
+            analyze: AnalyzeSettings { open: false, model: WhisperModel::LargeV3Turbo, language: "fr", gpu: true, align: true, cuts: true, speakers: true, num_speakers: None, scope: Scope::Whole },
             export: ExportSettings { burned: true, band: true, scope: Scope::Whole, encoder: Encoder::Auto },
             toasts: Vec::new(),
             focus_word_text: false,
@@ -367,6 +370,8 @@ impl RythmoApp {
             use_gpu: self.analyze.gpu,
             align: self.analyze.align,
             cuts: self.analyze.cuts,
+            speakers: self.analyze.speakers,
+            num_speakers: self.analyze.num_speakers,
         };
         self.job = Some((Job::analyze(opts), JobKind::Analyze { range }));
         self.analyze.open = false;
@@ -421,6 +426,21 @@ impl RythmoApp {
                     self.info(&format!("Analyse terminée ({}) : {} répliques, {words} mots.", human_secs(secs), self.project.lines.len()));
                 }
             }
+            JobKind::Speakers => {
+                if let Some(new) = result {
+                    self.snapshot();
+                    // Seuls les locuteurs changent : le texte et le timing restent ceux du projet.
+                    if new.lines.len() == self.project.lines.len() {
+                        for (l, n) in self.project.lines.iter_mut().zip(&new.lines) {
+                            l.speaker = n.speaker;
+                        }
+                        self.project.speakers = new.speakers;
+                        self.info(&format!("{} locuteurs identifiés.", self.project.speakers.len()));
+                    } else {
+                        self.error("Le projet a changé pendant l'identification : relancez-la.");
+                    }
+                }
+            }
             JobKind::Export { outputs } => {
                 let names = outputs.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect::<Vec<_>>().join(", ");
                 self.info(&format!("Export terminé ({}) : {names}", human_secs(secs)));
@@ -430,12 +450,21 @@ impl RythmoApp {
 
     fn merge_analysis(&mut self, new: Project, range: Option<(f64, f64)>) {
         self.ensure_speaker();
-        let speaker = self.project.speakers[0].id;
+        // Locuteurs détectés : on les fait correspondre par rang à ceux du projet (noms et couleurs
+        // conservés), en complétant si besoin.
+        for (i, s) in new.speakers.iter().enumerate() {
+            if i >= self.project.speakers.len() {
+                let name = if s.name.is_empty() { format!("Locuteur {}", i + 1) } else { s.name.clone() };
+                self.project.add_speaker(name);
+            }
+        }
+        let ids: Vec<u32> = self.project.speakers.iter().map(|s| s.id).collect();
+        let rank = |sp: u32| new.speakers.iter().position(|s| s.id == sp).unwrap_or(0);
         let mut lines: Vec<Line> = new
             .lines
             .into_iter()
             .map(|mut l| {
-                l.speaker = speaker;
+                l.speaker = ids[rank(l.speaker).min(ids.len() - 1)];
                 l
             })
             .collect();
@@ -729,6 +758,10 @@ impl RythmoApp {
                     };
                 });
             }
+            theme::row(ui, "Locuteurs", |ui| {
+                ui.checkbox(&mut self.analyze.speakers, "Identifier");
+                ui.add_enabled_ui(self.analyze.speakers, |ui| speaker_count_combo(ui, "num_an", &mut self.analyze.num_speakers));
+            });
             theme::row(ui, "Options", |ui| {
                 ui.vertical(|ui| {
                     ui.checkbox(&mut self.analyze.align, "Calage précis mot par mot");
@@ -1049,11 +1082,20 @@ impl RythmoApp {
                     }
                 }
             }
-            if ui.button("Ajouter un locuteur").clicked() {
-                self.snapshot();
-                let n = self.project.speakers.len() + 1;
-                self.project.add_speaker(format!("Locuteur {n}"));
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Ajouter un locuteur").clicked() {
+                    self.snapshot();
+                    let n = self.project.speakers.len() + 1;
+                    self.project.add_speaker(format!("Locuteur {n}"));
+                }
+                let can = self.job.is_none() && self.project.lines.len() > 1;
+                if ui.add_enabled(can, egui::Button::new("Identifier automatiquement")).on_hover_text("Regroupe les répliques par voix (analyse locale)").clicked() {
+                    if let Some(media) = self.player.path.clone() {
+                        self.job = Some((Job::speakers(self.project.clone(), media, self.player.audio_track, self.analyze.num_speakers), JobKind::Speakers));
+                    }
+                }
+            });
+            theme::row(ui, "Nombre", |ui| speaker_count_combo(ui, "num_ed", &mut self.analyze.num_speakers));
             theme::hint(ui, "Touches 1 – 9 : attribuer la réplique sélectionnée.");
         });
     }
@@ -1310,6 +1352,17 @@ impl RythmoApp {
         }
         ctx.request_repaint_after(Duration::from_millis(500));
     }
+}
+
+/// Choix du nombre de locuteurs : automatique ou imposé.
+fn speaker_count_combo(ui: &mut Ui, id: &str, value: &mut Option<usize>) {
+    let label = |v: Option<usize>| v.map_or("Automatique".to_string(), |n| format!("{n} locuteurs"));
+    egui::ComboBox::from_id_salt(id).width(140.0).selected_text(label(*value)).show_ui(ui, |ui| {
+        ui.selectable_value(value, None, "Automatique");
+        for n in 1..=12 {
+            ui.selectable_value(value, Some(n), label(Some(n)));
+        }
+    });
 }
 
 fn human_secs(s: f32) -> String {

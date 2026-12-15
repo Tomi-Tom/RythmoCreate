@@ -17,6 +17,7 @@ dirs = "6"
 ort = "=2.0.0-rc.15"
 ndarray = "0.17.2"
 unicode-normalization = "0.1.26"
+rustfft = "6.4.1"
 
 [features]
 default = []

@@ -57,6 +57,24 @@ enum Cmd {
         /// Ne pas détecter les changements de plan.
         #[arg(long)]
         no_cuts: bool,
+        /// Ne pas identifier les locuteurs.
+        #[arg(long)]
+        no_speakers: bool,
+        /// Nombre de locuteurs (sinon estimé).
+        #[arg(long)]
+        speakers: Option<usize>,
+    },
+    /// (Ré)identifie les locuteurs d'un projet existant.
+    Speakers {
+        project: PathBuf,
+        /// Nombre de locuteurs (sinon estimé).
+        #[arg(short, long)]
+        num: Option<usize>,
+        #[arg(long, default_value_t = 0)]
+        audio_track: usize,
+        /// Sortie (par défaut : écrase le projet).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
     },
     /// Exporte la vidéo incrustée et/ou la bande seule.
     Export {
@@ -117,7 +135,7 @@ fn main() -> Result<()> {
             pm.save_png(&out)?;
             println!("{}", out.display());
         }
-        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu, no_align, no_cuts } => {
+        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu, no_align, no_cuts, no_speakers, speakers } => {
             use rythmo_engine::{analyze, models::WhisperModel, AnalyzeOptions};
             let t0 = std::time::Instant::now();
             let opts = AnalyzeOptions {
@@ -130,6 +148,8 @@ fn main() -> Result<()> {
                 use_gpu: !cpu,
                 align: !no_align,
                 cuts: !no_cuts,
+                speakers: !no_speakers,
+                num_speakers: speakers,
             };
             let mut last = String::new();
             let p = analyze(&opts, |stage| {
@@ -147,7 +167,21 @@ fn main() -> Result<()> {
             })?;
             p.save(&out)?;
             let words: usize = p.lines.iter().map(|l| l.words.len()).sum();
-            eprintln!("\n{} répliques, {words} mots, {} plans en {:.1}s → {}", p.lines.len(), p.cuts.len(), t0.elapsed().as_secs_f32(), out.display());
+            eprintln!("\n{} répliques, {words} mots, {} locuteurs, {} plans en {:.1}s → {}", p.lines.len(), p.speakers.len(), p.cuts.len(), t0.elapsed().as_secs_f32(), out.display());
+        }
+        Cmd::Speakers { project, num, audio_track, out } => {
+            use rythmo_engine::{audio, speakers};
+            let t0 = std::time::Instant::now();
+            let mut p = Project::load(&project)?;
+            let pcm = audio::extract_pcm(std::path::Path::new(&p.media), audio_track, 0.0, None)?;
+            let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+            let mut model = speakers::SpeakerModel::load(threads, |_, _| {})?;
+            let st = speakers::diarize(&mut p, &mut model, &pcm, 0.0, num, |i, n| {
+                eprint!("\rRéplique {i}/{n}");
+                true
+            })?;
+            p.save(out.as_ref().unwrap_or(&project))?;
+            eprintln!("\n{} locuteurs sur {} répliques en {:.1}s", st.speakers, st.lines, t0.elapsed().as_secs_f32());
         }
         Cmd::Export { project, video, burned, band, start, duration, speed, audio_track, encoder } => {
             let mut p = Project::load(&project)?;

@@ -80,3 +80,13 @@ pub fn ensure(file: &str, url: &str, mut progress: impl FnMut(u64, u64)) -> Resu
     std::fs::rename(&tmp, &path)?;
     Ok(path)
 }
+
+/// Environnement onnxruntime partagé (un seul est autorisé par processus).
+pub fn ort_env() -> Result<&'static ort::environment::Environment> {
+    static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+    if let Some(e) = ENV.get() {
+        return Ok(e);
+    }
+    let env = ort::init().with_name("rythmo").build().map_err(|e| anyhow::anyhow!("onnxruntime : {e}"))?;
+    Ok(ENV.get_or_init(|| env))
+}

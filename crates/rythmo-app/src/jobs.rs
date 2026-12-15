@@ -65,6 +65,22 @@ impl Job {
         })
     }
 
+    /// Réidentifie les locuteurs d'un projet existant (audio du film entier).
+    pub fn speakers(mut project: Project, media: PathBuf, track: usize, num: Option<usize>) -> Job {
+        Job::spawn("Identification des locuteurs", move |report| {
+            report("Extraction de l'audio…".into(), None);
+            let pcm = rythmo_engine::audio::extract_pcm(&media, track, 0.0, None)?;
+            let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+            let mut model = rythmo_engine::speakers::SpeakerModel::load(threads, |d, t| {
+                report("Téléchargement du modèle de voix…".into(), Some(d as f32 / t.max(1) as f32));
+            })?;
+            rythmo_engine::speakers::diarize(&mut project, &mut model, &pcm, 0.0, num, |i, n| {
+                report(format!("Identification des locuteurs ({:.0} %)", i as f32 * 100.0 / n.max(1) as f32), Some(i as f32 / n.max(1) as f32))
+            })?;
+            Ok(Some(project))
+        })
+    }
+
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
