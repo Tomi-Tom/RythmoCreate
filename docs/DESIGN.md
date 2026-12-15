@@ -64,13 +64,43 @@ ce qui garantit aperçu == export.
 
 ## Architecture (workspace Cargo)
 
-| crate            | rôle                                                  |
-|------------------|-------------------------------------------------------|
-| `rythmo-core`    | modèle de projet, (dé)sérialisation, utilitaires temps |
-| `rythmo-render`  | rendu de la bande (pur, déterministe)                  |
-| `rythmo-engine`  | ffmpeg, VAD, ASR, alignement, locuteurs, export        |
-| `rythmo-cli`     | pipeline sans interface (tests, batch)                 |
-| `rythmo-app`     | interface `egui` : lecteur, timeline, options, export  |
+Dépendances à sens unique : `core` ← `render` ← `engine` ← `cli` / `app`.
+
+```
+rythmo-core      modèle de données pur (aucune E/S lourde)
+  model            Speaker, Line, Word
+  style            Rgba, Style, Layout, BandFont, Preset (+ PRESETS)
+  project          Project, format JSON versionné (FORMAT_VERSION), sauvegarde atomique
+  edit             opérations d'édition testables (ajout, suppression, scission, fusion, décalage…)
+  formats/         sous-titres SRT / WebVTT (import & export)
+
+rythmo-render    rendu de la bande : render(project, t) -> image (aperçu == export)
+
+rythmo-engine    calcul
+  task             Task : progression + annulation (erreur typée Cancelled)
+  models           catalogue ModelSpec (id, url figée, taille, licence, usage), cache, sessions ONNX
+  media/           ffprobe, AudioSource (extraction), cuts (plans), sources (fichier / URL via yt-dlp)
+  stages/          traits Transcriber, WordAligner, SpeakerIdentifier, VoiceIsolator
+                   + implémentations Whisper, CTC wav2vec2, WeSpeaker, UVR MDX-Net
+  pipeline         analyze / identify_speakers / realign : assemblage des étapes
+  export           rendu des images + ffmpeg (incrustée + bande alpha en une passe)
+
+rythmo-cli       commandes : info, analyze, speakers, realign, import-subs, export-subs, models, export…
+rythmo-app       interface egui
+  app/             état + un module par zone (topbar, stage, inspector/, transport, dialogs…)
+  jobs             tâches de fond génériques Job<K> (n'importe quelle opération du moteur)
+  history          annulation par instantanés
+  settings         préférences + projets récents + copie de secours
+  player           lecture vidéo/audio synchronisée
+  timeline         timeline éditable
+  theme, preview, waveform
+```
+
+**Étendre** :
+- un nouveau moteur de transcription / séparation → implémenter le trait de `stages/` ;
+- un nouveau modèle → une entrée `ModelSpec` dans `models` (téléchargement et écran « Modèles » génériques) ;
+- un nouveau format de sous-titres → un module dans `core/formats` + une variante de `SubtitleFormat` ;
+- une nouvelle opération longue dans l'interface → `Job::spawn(titre, JobKind::…, |task| …)`.
 
 ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 

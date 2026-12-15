@@ -1,14 +1,15 @@
-//! Chaîne d'analyse complète : audio → transcription → alignement → plans.
+//! Chaîne d'analyse : assemble les étapes (isolation → transcription → calage → locuteurs → plans).
 //! Utilisée par la CLI et par l'application.
 
-use crate::align::{model_for, Aligner};
-use crate::audio;
-use crate::media::{detect_cuts, probe};
-use crate::separate::{isolate_voices, Separator};
-use crate::models::WhisperModel;
-use crate::speakers::{diarize, SpeakerModel};
-use crate::transcribe::{transcribe, Progress, TranscribeOptions};
-use anyhow::{bail, Result};
+use crate::media::{detect_cuts, AudioSource};
+use crate::models::{default_threads, WhisperModel};
+use crate::stages::align::{self, Aligner};
+use crate::stages::separate::Separator;
+use crate::stages::speakers::SpeakerModel;
+use crate::stages::transcribe::WhisperTranscriber;
+use crate::stages::{SpeakerIdentifier, Transcriber, VoiceIsolator, WordAligner};
+use crate::task::Task;
+use anyhow::Result;
 use rythmo_core::Project;
 use std::path::PathBuf;
 
@@ -16,20 +17,22 @@ use std::path::PathBuf;
 pub struct AnalyzeOptions {
     pub media: PathBuf,
     pub audio_track: usize,
-    /// Code langue ou `None` (auto).
+    /// Code langue ou `None` (détection automatique).
     pub language: Option<String>,
     pub model: WhisperModel,
     pub start: f64,
     pub duration: Option<f64>,
     pub use_gpu: bool,
-    pub align: bool,
-    pub cuts: bool,
-    /// Identifier les locuteurs.
-    pub speakers: bool,
     /// Isoler les voix (retirer musique et bruitages) avant la transcription.
     pub isolate_voices: bool,
+    /// Caler chaque mot précisément (alignement forcé).
+    pub align: bool,
+    /// Identifier les locuteurs.
+    pub speakers: bool,
     /// Nombre de locuteurs imposé (`None` = estimation automatique).
     pub num_speakers: Option<usize>,
+    /// Détecter les changements de plan.
+    pub cuts: bool,
 }
 
 impl Default for AnalyzeOptions {
@@ -42,117 +45,80 @@ impl Default for AnalyzeOptions {
             start: 0.0,
             duration: None,
             use_gpu: true,
-            align: true,
-            cuts: true,
-            speakers: true,
             isolate_voices: false,
+            align: true,
+            speakers: true,
             num_speakers: None,
+            cuts: true,
         }
     }
 }
 
-/// Étape en cours, avec avancée dans [0, 1] quand elle est connue.
-#[derive(Debug, Clone)]
-pub enum Stage {
-    ExtractAudio,
-    Isolate { fraction: f32 },
-    Download { file: String, fraction: f32 },
-    DetectSpeech,
-    Transcribe { fraction: f32 },
-    Align { fraction: f32 },
-    Speakers { fraction: f32 },
-    Cuts,
-}
-
-impl Stage {
-    pub fn label(&self) -> String {
-        match self {
-            Stage::ExtractAudio => "Extraction de l'audio…".into(),
-            Stage::Isolate { fraction } => format!("Isolation des voix ({:.0} %)", fraction * 100.0),
-            Stage::Download { file, fraction } => format!("Téléchargement du modèle {file} ({:.0} %)", fraction * 100.0),
-            Stage::DetectSpeech => "Détection de la parole…".into(),
-            Stage::Transcribe { fraction } => format!("Transcription ({:.0} %)", fraction * 100.0),
-            Stage::Align { fraction } => format!("Calage mot par mot ({:.0} %)", fraction * 100.0),
-            Stage::Speakers { fraction } => format!("Identification des locuteurs ({:.0} %)", fraction * 100.0),
-            Stage::Cuts => "Détection des changements de plan…".into(),
-        }
-    }
-    pub fn fraction(&self) -> Option<f32> {
-        match self {
-            Stage::Download { fraction, .. } | Stage::Transcribe { fraction } | Stage::Align { fraction } | Stage::Speakers { fraction } | Stage::Isolate { fraction } => Some(*fraction),
-            _ => None,
-        }
+impl AnalyzeOptions {
+    pub fn source(&self) -> AudioSource {
+        AudioSource::new(&self.media, self.audio_track).range(self.start, self.duration)
     }
 }
 
-/// Analyse un média. `progress` renvoie `false` pour annuler.
-pub fn analyze(opts: &AnalyzeOptions, mut progress: impl FnMut(Stage) -> bool) -> Result<Project> {
-    let mut cancelled = false;
-    let mut report = |s: Stage| {
-        if !progress(s) {
-            cancelled = true;
-        }
-        !cancelled
-    };
-    if !report(Stage::ExtractAudio) {
-        bail!("annulé");
-    }
-    let pcm = if opts.isolate_voices {
-        let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
-        let mut sep = Separator::load(threads, opts.use_gpu, |done, total| {
-            report(Stage::Download { file: crate::separate::MODEL_FILE.into(), fraction: frac(done, total) });
-        })?;
-        let total = match opts.duration {
-            Some(d) => d,
-            None => (probe(&opts.media)?.duration - opts.start).max(0.0),
-        };
-        isolate_voices(&mut sep, &opts.media, opts.audio_track, opts.start, opts.duration, total, |done, total| {
-            report(Stage::Isolate { fraction: (done / total.max(1e-6)).min(1.0) as f32 })
-        })?
+/// Audio de travail (mono 16 kHz), éventuellement débarrassé de la musique.
+fn speech_audio(source: &AudioSource, isolate: bool, use_gpu: bool, task: &mut Task) -> Result<Vec<f32>> {
+    if isolate {
+        Separator::load(default_threads(), use_gpu, task)?.isolate(source, task)
     } else {
-        audio::extract_pcm(&opts.media, opts.audio_track, opts.start, opts.duration)?
-    };
-    let topts = TranscribeOptions {
-        model: opts.model,
-        language: opts.language.clone(),
-        offset: opts.start,
-        use_gpu: opts.use_gpu,
-        ..Default::default()
-    };
-    let mut project = transcribe(&pcm, &topts, |ev| match ev {
-        Progress::Download { file, done, total } => report(Stage::Download { file, fraction: frac(done, total) }),
-        Progress::Vad => report(Stage::DetectSpeech),
-        Progress::Chunk { index, count } => report(Stage::Transcribe { fraction: index as f32 / count.max(1) as f32 }),
-    })?;
-    project.media = opts.media.to_string_lossy().into();
-
-    if opts.align && model_for(&project.language).is_some() {
-        let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
-        let mut aligner = Aligner::load(&project.language, threads, opts.use_gpu, |file, done, total| {
-            report(Stage::Download { file: file.into(), fraction: frac(done, total) });
-        })?;
-        aligner.align_project(&mut project, &pcm, opts.start, |i, n| report(Stage::Align { fraction: i as f32 / n.max(1) as f32 }))?;
+        task.step("Extraction de l'audio…", None)?;
+        source.pcm16k()
     }
+}
+
+/// Analyse complète d'un média.
+pub fn analyze(opts: &AnalyzeOptions, task: &mut Task) -> Result<Project> {
+    let threads = default_threads();
+    let source = opts.source();
+    let pcm = speech_audio(&source, opts.isolate_voices, opts.use_gpu, task)?;
+
+    // Chaque modèle est libéré avant de charger le suivant (mémoire).
+    let (mut lines, language) = {
+        let mut tr = WhisperTranscriber::load(opts.model, opts.language.clone(), threads, opts.use_gpu, task)?;
+        let lines = tr.transcribe(&pcm, opts.start, task)?;
+        (lines, tr.language().unwrap_or_default())
+    };
+    if opts.align && align::supports(&language) {
+        Aligner::load(&language, threads, opts.use_gpu, task)?.align(&mut lines, &pcm, opts.start, task)?;
+    }
+
+    let mut project = Project { media: opts.media.to_string_lossy().into(), language, ..Default::default() };
+    project.add_speaker("Locuteur 1");
+    project.lines = lines;
+    project.normalize();
+
     if opts.speakers && project.lines.len() > 1 {
-        let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
-        let mut model = SpeakerModel::load(threads, |done, total| {
-            report(Stage::Download { file: crate::speakers::MODEL_FILE.into(), fraction: frac(done, total) });
-        })?;
-        diarize(&mut project, &mut model, &pcm, opts.start, opts.num_speakers, |i, n| report(Stage::Speakers { fraction: i as f32 / n.max(1) as f32 }))?;
+        let labels = SpeakerModel::load(threads, opts.use_gpu, task)?.identify(&project.lines, &pcm, opts.start, opts.num_speakers, task)?;
+        project.apply_speaker_labels(&labels);
     }
     if opts.cuts {
-        if !report(Stage::Cuts) {
-            bail!("annulé");
-        }
+        task.step("Détection des changements de plan…", None)?;
         project.cuts = detect_cuts(&opts.media, opts.start, opts.duration, 10.0)?;
     }
     Ok(project)
 }
 
-fn frac(done: u64, total: u64) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        done as f32 / total as f32
+/// Réidentifie les locuteurs d'un projet existant (texte et timing inchangés).
+pub fn identify_speakers(project: &mut Project, audio_track: usize, num: Option<usize>, use_gpu: bool, task: &mut Task) -> Result<usize> {
+    task.step("Extraction de l'audio…", None)?;
+    let pcm = AudioSource::new(&project.media, audio_track).pcm16k()?;
+    let labels = SpeakerModel::load(default_threads(), use_gpu, task)?.identify(&project.lines, &pcm, 0.0, num, task)?;
+    project.apply_speaker_labels(&labels);
+    Ok(project.speakers.len())
+}
+
+/// Recale les mots d'un projet existant (après import de sous-titres ou corrections).
+pub fn realign(project: &mut Project, audio_track: usize, use_gpu: bool, task: &mut Task) -> Result<()> {
+    if !align::supports(&project.language) {
+        anyhow::bail!("pas de modèle de calage pour la langue « {} »", project.language);
     }
+    task.step("Extraction de l'audio…", None)?;
+    let pcm = AudioSource::new(&project.media, audio_track).pcm16k()?;
+    Aligner::load(&project.language, default_threads(), use_gpu, task)?.align(&mut project.lines, &pcm, 0.0, task)?;
+    project.normalize();
+    Ok(())
 }

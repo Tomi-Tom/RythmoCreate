@@ -1,11 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod history;
 mod jobs;
 mod player;
 mod preview;
+mod settings;
 mod theme;
 mod timeline;
+mod waveform;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

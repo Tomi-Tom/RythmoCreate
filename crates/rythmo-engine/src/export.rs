@@ -2,6 +2,7 @@
 //! Une seule passe produit la vidéo incrustée et/ou la bande seule (ProRes 4444 avec alpha).
 
 use crate::media::{ffmpeg_bin, probe};
+use crate::task::Task;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use rythmo_core::{Layout, Project};
@@ -64,8 +65,8 @@ fn video_codec_args(enc: Encoder) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
-/// Exporte. `progress(frames_faits, total)` est appelé régulièrement ; renvoyer `false` annule.
-pub fn export(project: &Project, opts: &ExportOptions, mut progress: impl FnMut(u64, u64) -> bool) -> Result<()> {
+/// Exporte la vidéo incrustée et/ou la bande seule (progression et annulation via `task`).
+pub fn export(project: &Project, opts: &ExportOptions, task: &mut Task) -> Result<()> {
     if opts.burned.is_none() && opts.band_only.is_none() {
         bail!("aucune sortie demandée");
     }
@@ -143,9 +144,7 @@ pub fn export(project: &Project, opts: &ExportOptions, mut progress: impl FnMut(
                 stdin.write_all(f).context("écriture vers ffmpeg")?;
             }
             i += n;
-            if !progress(i, total) {
-                bail!("annulé");
-            }
+            task.step(format!("Export : image {i} / {total}"), Some(i as f32 / total.max(1) as f32))?;
         }
         Ok(())
     })();

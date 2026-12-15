@@ -1,9 +1,15 @@
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+//! RythmoCreate en ligne de commande : analyse, édition par lots, sous-titres, export.
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use rythmo_core::formats::{srt::WriteOptions, SubtitleFormat};
 use rythmo_core::{Line, Project, Word};
-use rythmo_engine::{export, Encoder, ExportOptions};
+use rythmo_engine::media::sources;
+use rythmo_engine::models::{WhisperModel, CATALOG};
+use rythmo_engine::{analyze, export, identify_speakers, probe, realign, AnalyzeOptions, Encoder, ExportOptions, Task};
 use rythmo_render::Renderer;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "rythmo", version, about = "RythmoCreate — bandes rythmo en ligne de commande")]
@@ -12,8 +18,109 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// Options communes aux commandes qui calculent (GPU, piste audio).
+#[derive(Args, Clone)]
+struct Compute {
+    /// Index de la piste audio (0 = première).
+    #[arg(long, default_value_t = 0)]
+    audio_track: usize,
+    /// Désactive le GPU.
+    #[arg(long)]
+    cpu: bool,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
+    /// Affiche les informations d'un média (pistes audio, durée, cadence).
+    Info { media: PathBuf },
+    /// Analyse un média (fichier ou adresse web) : transcription, calage, locuteurs, plans.
+    #[command(alias = "transcribe")]
+    Analyze {
+        /// Fichier vidéo ou adresse (YouTube…, nécessite yt-dlp).
+        input: String,
+        #[arg(short, long, default_value = "projet.rythmo.json")]
+        out: PathBuf,
+        /// Langue (fr, en…) ou « auto ».
+        #[arg(short, long, default_value = "fr")]
+        lang: String,
+        /// base | small | medium | large-v3-turbo
+        #[arg(short, long, default_value = "large-v3-turbo")]
+        model: String,
+        #[arg(long, default_value_t = 0.0)]
+        start: f64,
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Isoler les voix (retirer musique et bruitages) avant la transcription.
+        #[arg(long)]
+        isolate: bool,
+        #[arg(long)]
+        no_align: bool,
+        #[arg(long)]
+        no_speakers: bool,
+        /// Nombre de locuteurs (sinon estimé).
+        #[arg(long)]
+        speakers: Option<usize>,
+        #[arg(long)]
+        no_cuts: bool,
+        #[command(flatten)]
+        compute: Compute,
+    },
+    /// Réidentifie les locuteurs d'un projet existant.
+    Speakers {
+        project: PathBuf,
+        /// Nombre de locuteurs (sinon estimé).
+        #[arg(short, long)]
+        num: Option<usize>,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        compute: Compute,
+    },
+    /// Recale chaque mot d'un projet sur l'audio (après corrections ou import de sous-titres).
+    Realign {
+        project: PathBuf,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        compute: Compute,
+    },
+    /// Crée un projet à partir de sous-titres (.srt / .vtt), puis le recale sur l'audio.
+    ImportSubs {
+        subtitles: PathBuf,
+        /// Vidéo correspondante.
+        #[arg(short, long)]
+        media: PathBuf,
+        #[arg(short, long, default_value = "fr")]
+        lang: String,
+        #[arg(short, long, default_value = "projet.rythmo.json")]
+        out: PathBuf,
+        /// Ne pas recaler (garder le timing des sous-titres).
+        #[arg(long)]
+        no_align: bool,
+        /// Identifier aussi les locuteurs.
+        #[arg(long)]
+        speakers: bool,
+        #[command(flatten)]
+        compute: Compute,
+    },
+    /// Exporte les dialogues en sous-titres (.srt / .vtt d'après l'extension).
+    ExportSubs {
+        project: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Préfixer par le nom du locuteur.
+        #[arg(long)]
+        names: bool,
+    },
+    /// Liste, télécharge ou supprime les modèles.
+    Models {
+        /// Télécharge un modèle (identifiant) ou « all ».
+        #[arg(long)]
+        download: Option<String>,
+        /// Supprime un modèle (identifiant).
+        #[arg(long)]
+        delete: Option<String>,
+    },
     /// Crée un projet de démonstration.
     Demo {
         #[arg(short, long, default_value = "demo.rythmo.json")]
@@ -31,60 +138,12 @@ enum Cmd {
         #[arg(long, default_value_t = 1080)]
         video_height: u32,
     },
-    /// Transcrit les dialogues d'un film et crée le projet (mots horodatés).
-    Transcribe {
-        media: PathBuf,
-        #[arg(short, long, default_value = "projet.rythmo.json")]
-        out: PathBuf,
-        /// Langue (fr, en…) ou « auto ».
-        #[arg(short, long, default_value = "fr")]
-        lang: String,
-        /// base | small | medium | large-v3-turbo
-        #[arg(short, long, default_value = "large-v3-turbo")]
-        model: String,
-        #[arg(long, default_value_t = 0)]
-        audio_track: usize,
-        #[arg(long, default_value_t = 0.0)]
-        start: f64,
-        #[arg(long)]
-        duration: Option<f64>,
-        /// Désactive le GPU.
-        #[arg(long)]
-        cpu: bool,
-        /// Ne pas affiner le timing par alignement forcé.
-        #[arg(long)]
-        no_align: bool,
-        /// Ne pas détecter les changements de plan.
-        #[arg(long)]
-        no_cuts: bool,
-        /// Ne pas identifier les locuteurs.
-        #[arg(long)]
-        no_speakers: bool,
-        /// Nombre de locuteurs (sinon estimé).
-        #[arg(long)]
-        speakers: Option<usize>,
-        /// Isoler les voix (retirer musique et bruitages) avant la transcription.
-        #[arg(long)]
-        isolate: bool,
-    },
-    /// (Ré)identifie les locuteurs d'un projet existant.
-    Speakers {
-        project: PathBuf,
-        /// Nombre de locuteurs (sinon estimé).
-        #[arg(short, long)]
-        num: Option<usize>,
-        #[arg(long, default_value_t = 0)]
-        audio_track: usize,
-        /// Sortie (par défaut : écrase le projet).
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-    },
     /// Exporte la vidéo incrustée et/ou la bande seule.
     Export {
         project: PathBuf,
-        /// Vidéo source.
+        /// Vidéo source (par défaut : celle du projet).
         #[arg(short, long)]
-        video: PathBuf,
+        video: Option<PathBuf>,
         /// Sortie vidéo incrustée (.mp4).
         #[arg(long)]
         burned: Option<PathBuf>,
@@ -106,6 +165,24 @@ enum Cmd {
     },
 }
 
+/// Tâche affichant la progression sur une seule ligne du terminal.
+fn terminal_task() -> Task<'static> {
+    let mut last = String::new();
+    Task::new(move |p| {
+        if p.label != last {
+            let mut err = std::io::stderr();
+            let _ = write!(err, "\r\x1b[2K{}", p.label);
+            let _ = err.flush();
+            last = p.label.clone();
+        }
+        true
+    })
+}
+
+fn done(msg: impl std::fmt::Display) {
+    eprintln!("\r\x1b[2K{msg}");
+}
+
 fn demo_project() -> Project {
     let mut p = Project { language: "fr".into(), ..Default::default() };
     let a = p.add_speaker("Alice");
@@ -124,8 +201,95 @@ fn demo_project() -> Project {
     p
 }
 
+fn word_count(p: &Project) -> usize {
+    p.lines.iter().map(|l| l.words.len()).sum()
+}
+
 fn main() -> Result<()> {
+    let t0 = std::time::Instant::now();
     match Cli::parse().cmd {
+        Cmd::Info { media } => {
+            let i = probe(&media)?;
+            println!("{} × {} · {:.3} i/s · {:.1} s", i.width, i.height, i.fps(), i.duration);
+            for a in &i.audio {
+                println!("piste audio {} : {} {} {}", a.index, a.codec, a.language.as_deref().unwrap_or("?"), a.title.as_deref().unwrap_or(""));
+            }
+        }
+        Cmd::Analyze { input, out, lang, model, start, duration, isolate, no_align, no_speakers, speakers, no_cuts, compute } => {
+            let mut task = terminal_task();
+            let media = sources::resolve(&input, &mut task)?;
+            let opts = AnalyzeOptions {
+                media,
+                audio_track: compute.audio_track,
+                language: (lang != "auto").then_some(lang),
+                model: WhisperModel::parse(&model)?,
+                start,
+                duration,
+                use_gpu: !compute.cpu,
+                isolate_voices: isolate,
+                align: !no_align,
+                speakers: !no_speakers,
+                num_speakers: speakers,
+                cuts: !no_cuts,
+            };
+            let p = analyze(&opts, &mut task)?;
+            p.save(&out)?;
+            done(format!("{} répliques, {} mots, {} locuteurs, {} plans en {:.1} s → {}", p.lines.len(), word_count(&p), p.speakers.len(), p.cuts.len(), t0.elapsed().as_secs_f32(), out.display()));
+        }
+        Cmd::Speakers { project, num, out, compute } => {
+            let mut p = Project::load(&project)?;
+            let n = identify_speakers(&mut p, compute.audio_track, num, !compute.cpu, &mut terminal_task())?;
+            p.save(out.as_ref().unwrap_or(&project))?;
+            done(format!("{n} locuteurs sur {} répliques en {:.1} s", p.lines.len(), t0.elapsed().as_secs_f32()));
+        }
+        Cmd::Realign { project, out, compute } => {
+            let mut p = Project::load(&project)?;
+            realign(&mut p, compute.audio_track, !compute.cpu, &mut terminal_task())?;
+            p.save(out.as_ref().unwrap_or(&project))?;
+            done(format!("{} mots recalés en {:.1} s", word_count(&p), t0.elapsed().as_secs_f32()));
+        }
+        Cmd::ImportSubs { subtitles, media, lang, out, no_align, speakers, compute } => {
+            let format = SubtitleFormat::from_path(&subtitles).context("extension non reconnue (.srt ou .vtt)")?;
+            let text = std::fs::read_to_string(&subtitles)?;
+            let mut p = Project { media: media.to_string_lossy().into(), language: lang, ..Default::default() };
+            p.add_speaker("Locuteur 1");
+            p.lines = format.parse(&text)?;
+            p.normalize();
+            let mut task = terminal_task();
+            if !no_align {
+                realign(&mut p, compute.audio_track, !compute.cpu, &mut task)?;
+            }
+            if speakers {
+                identify_speakers(&mut p, compute.audio_track, None, !compute.cpu, &mut task)?;
+            }
+            p.cuts = rythmo_engine::media::detect_cuts(&media, 0.0, None, 10.0)?;
+            p.save(&out)?;
+            done(format!("{} répliques importées, {} mots → {}", p.lines.len(), word_count(&p), out.display()));
+        }
+        Cmd::ExportSubs { project, out, names } => {
+            let p = Project::load(&project)?;
+            let format = SubtitleFormat::from_path(&out).context("extension de sortie non reconnue (.srt ou .vtt)")?;
+            std::fs::write(&out, format.write(&p, &WriteOptions { speaker_names: names, ..Default::default() }))?;
+            done(format!("{} → {}", format.name(), out.display()));
+        }
+        Cmd::Models { download, delete } => {
+            if let Some(id) = delete {
+                let m = CATALOG.iter().find(|m| m.id == id).with_context(|| format!("modèle inconnu « {id} »"))?;
+                m.delete()?;
+                done(format!("{} supprimé", m.name));
+            }
+            if let Some(id) = download {
+                let mut task = terminal_task();
+                for m in CATALOG.iter().filter(|m| id == "all" || m.id == id) {
+                    m.ensure(&mut task)?;
+                }
+                done("Modèles prêts.");
+            }
+            for m in CATALOG {
+                println!("{} {:<24} {:<38} {:>6} Mo  {:<11} {}", if m.is_downloaded() { "✓" } else { " " }, m.id, m.name, m.size / 1_000_000, m.license, m.purpose.label());
+            }
+            println!("Dossier : {}", rythmo_engine::models::models_dir().display());
+        }
         Cmd::Demo { out } => {
             demo_project().save(&out)?;
             println!("Projet de démo écrit : {}", out.display());
@@ -133,64 +297,19 @@ fn main() -> Result<()> {
         Cmd::Frame { project, time, out, width, video_height } => {
             let p = Project::load(&project)?;
             let (w, h) = Renderer::band_size(&p.style, width, video_height);
-            let mut pm = tiny_skia::Pixmap::new(w, h).expect("taille");
+            let mut pm = tiny_skia::Pixmap::new(w, h).context("taille invalide")?;
             Renderer::new().render(&p, time, &mut pm);
             pm.save_png(&out)?;
             println!("{}", out.display());
-        }
-        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu, no_align, no_cuts, no_speakers, speakers, isolate } => {
-            use rythmo_engine::{analyze, models::WhisperModel, AnalyzeOptions};
-            let t0 = std::time::Instant::now();
-            let opts = AnalyzeOptions {
-                media,
-                audio_track,
-                language: (lang != "auto").then_some(lang),
-                model: WhisperModel::parse(&model)?,
-                start,
-                duration,
-                use_gpu: !cpu,
-                align: !no_align,
-                cuts: !no_cuts,
-                speakers: !no_speakers,
-                num_speakers: speakers,
-                isolate_voices: isolate,
-            };
-            let mut last = String::new();
-            let p = analyze(&opts, |stage| {
-                let label = stage.label();
-                // N'affiche que les changements (évite d'inonder le terminal).
-                let key: String = label.chars().filter(|c| !c.is_ascii_digit()).collect();
-                if key != last || stage.fraction().is_some() {
-                    eprint!("\r\x1b[2K{label}");
-                    if key != last && stage.fraction().is_none() {
-                        eprintln!();
-                    }
-                    last = key;
-                }
-                true
-            })?;
-            p.save(&out)?;
-            let words: usize = p.lines.iter().map(|l| l.words.len()).sum();
-            eprintln!("\n{} répliques, {words} mots, {} locuteurs, {} plans en {:.1}s → {}", p.lines.len(), p.speakers.len(), p.cuts.len(), t0.elapsed().as_secs_f32(), out.display());
-        }
-        Cmd::Speakers { project, num, audio_track, out } => {
-            use rythmo_engine::{audio, speakers};
-            let t0 = std::time::Instant::now();
-            let mut p = Project::load(&project)?;
-            let pcm = audio::extract_pcm(std::path::Path::new(&p.media), audio_track, 0.0, None)?;
-            let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
-            let mut model = speakers::SpeakerModel::load(threads, |_, _| {})?;
-            let st = speakers::diarize(&mut p, &mut model, &pcm, 0.0, num, |i, n| {
-                eprint!("\rRéplique {i}/{n}");
-                true
-            })?;
-            p.save(out.as_ref().unwrap_or(&project))?;
-            eprintln!("\n{} locuteurs sur {} répliques en {:.1}s", st.speakers, st.lines, t0.elapsed().as_secs_f32());
         }
         Cmd::Export { project, video, burned, band, start, duration, speed, audio_track, encoder } => {
             let mut p = Project::load(&project)?;
             if let Some(s) = speed {
                 p.style.pixels_per_second = s;
+            }
+            let video = video.unwrap_or_else(|| PathBuf::from(&p.media));
+            if !Path::new(&video).exists() {
+                bail!("vidéo introuvable : {}", video.display());
             }
             let encoder = match encoder.as_str() {
                 "nvenc" => Encoder::Nvenc,
@@ -198,14 +317,8 @@ fn main() -> Result<()> {
                 _ => Encoder::Auto,
             };
             let opts = ExportOptions { video, burned, band_only: band, start, duration, audio_track, encoder };
-            let t0 = std::time::Instant::now();
-            export(&p, &opts, |done, total| {
-                if done == total || done % 240 < 32 {
-                    eprint!("\rimages {done}/{total}");
-                }
-                true
-            })?;
-            eprintln!("\nTerminé en {:.1}s", t0.elapsed().as_secs_f32());
+            export(&p, &opts, &mut terminal_task())?;
+            done(format!("Export terminé en {:.1} s", t0.elapsed().as_secs_f32()));
         }
     }
     Ok(())

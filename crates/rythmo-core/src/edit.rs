@@ -1,0 +1,178 @@
+//! Opérations d'édition sur un projet, indépendantes de l'interface (testables).
+//! Chaque opération renvoie la nouvelle sélection.
+
+use crate::model::{Line, Word};
+use crate::project::Project;
+use crate::Seconds;
+
+/// Position dans le projet : une réplique, et éventuellement un mot de cette réplique.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Selection {
+    pub line: Option<usize>,
+    pub word: Option<usize>,
+}
+
+impl Selection {
+    pub fn word(line: usize, word: usize) -> Self {
+        Selection { line: Some(line), word: Some(word) }
+    }
+
+    /// Ramène la sélection dans les bornes du projet.
+    pub fn clamp(self, p: &Project) -> Self {
+        match self.line {
+            Some(l) if l < p.lines.len() => Selection { line: Some(l), word: self.word.filter(|&w| w < p.lines[l].words.len()) },
+            _ => Selection::default(),
+        }
+    }
+}
+
+/// Ajoute un mot à l'instant `t` : dans la réplique sélectionnée si elle est proche, sinon dans
+/// une nouvelle réplique du locuteur `speaker`.
+pub fn add_word(p: &mut Project, sel: Selection, t: Seconds, text: &str, speaker: u32) -> Selection {
+    let word = Word { text: text.into(), start: t, end: t + 0.4 };
+    let target = sel.line.filter(|&l| l < p.lines.len() && t >= p.lines[l].start() - 2.0 && t <= p.lines[l].end() + 2.0);
+    match target {
+        Some(l) => {
+            let words = &mut p.lines[l].words;
+            let pos = words.iter().position(|w| w.start > t).unwrap_or(words.len());
+            words.insert(pos, word);
+            Selection::word(l, pos)
+        }
+        None => {
+            let pos = p.lines.iter().position(|l| l.start() > t).unwrap_or(p.lines.len());
+            p.lines.insert(pos, Line { speaker, words: vec![word] });
+            Selection::word(pos, 0)
+        }
+    }
+}
+
+/// Supprime le mot sélectionné (ou la réplique entière si aucun mot n'est sélectionné).
+pub fn delete(p: &mut Project, sel: Selection) -> Selection {
+    let Some(l) = sel.line.filter(|&l| l < p.lines.len()) else { return Selection::default() };
+    match sel.word.filter(|&w| w < p.lines[l].words.len()) {
+        Some(w) => {
+            p.lines[l].words.remove(w);
+            if p.lines[l].words.is_empty() {
+                p.lines.remove(l);
+                Selection::default()
+            } else {
+                Selection::word(l, w.min(p.lines[l].words.len() - 1))
+            }
+        }
+        None => {
+            p.lines.remove(l);
+            Selection::default()
+        }
+    }
+}
+
+/// Coupe la réplique avant le mot sélectionné, qui commence une nouvelle réplique.
+pub fn split_line(p: &mut Project, sel: Selection) -> Selection {
+    let (Some(l), Some(w)) = (sel.line, sel.word) else { return sel };
+    if l >= p.lines.len() || w == 0 || w >= p.lines[l].words.len() {
+        return sel;
+    }
+    let rest = p.lines[l].words.split_off(w);
+    let speaker = p.lines[l].speaker;
+    p.lines.insert(l + 1, Line { speaker, words: rest });
+    Selection::word(l + 1, 0)
+}
+
+/// Fusionne la réplique sélectionnée avec la précédente.
+pub fn merge_with_previous(p: &mut Project, sel: Selection) -> Selection {
+    let Some(l) = sel.line.filter(|&l| l > 0 && l < p.lines.len()) else { return sel };
+    let line = p.lines.remove(l);
+    let prev = &mut p.lines[l - 1];
+    let offset = prev.words.len();
+    prev.words.extend(line.words);
+    Selection { line: Some(l - 1), word: sel.word.map(|w| w + offset) }
+}
+
+/// Attribue la réplique sélectionnée à un locuteur. Renvoie vrai si quelque chose a changé.
+pub fn set_speaker(p: &mut Project, sel: Selection, speaker: u32) -> bool {
+    match sel.line.and_then(|l| p.lines.get_mut(l)) {
+        Some(line) if line.speaker != speaker => {
+            line.speaker = speaker;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Supprime un locuteur ; ses répliques passent au premier locuteur restant.
+pub fn remove_speaker(p: &mut Project, index: usize) {
+    if index >= p.speakers.len() {
+        return;
+    }
+    let id = p.speakers.remove(index).id;
+    if let Some(first) = p.speakers.first().map(|s| s.id) {
+        for l in &mut p.lines {
+            if l.speaker == id {
+                l.speaker = first;
+            }
+        }
+    }
+}
+
+/// Décale tout le texte d'un intervalle (correction d'une désynchronisation globale).
+pub fn shift(p: &mut Project, from: Seconds, to: Seconds, delta: Seconds) {
+    for line in &mut p.lines {
+        for w in &mut line.words {
+            if w.start >= from && w.start < to {
+                w.start = (w.start + delta).max(0.0);
+                w.end = (w.end + delta).max(w.start);
+            }
+        }
+    }
+    p.normalize();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> Project {
+        let mut p = Project::default();
+        let a = p.add_speaker("A");
+        let w = |t: &str, s: f64| Word { text: t.into(), start: s, end: s + 0.3 };
+        p.lines = vec![Line { speaker: a, words: vec![w("un", 1.0), w("deux", 1.5), w("trois", 2.0)] }, Line { speaker: a, words: vec![w("quatre", 10.0)] }];
+        p
+    }
+
+    #[test]
+    fn split_then_merge_restores() {
+        let mut p = project();
+        let s = split_line(&mut p, Selection::word(0, 1));
+        assert_eq!(p.lines.len(), 3);
+        assert_eq!(p.lines[1].text(), "deux trois");
+        let s = merge_with_previous(&mut p, s);
+        assert_eq!(p.lines[0].text(), "un deux trois");
+        assert_eq!(s, Selection::word(0, 1));
+    }
+
+    #[test]
+    fn add_word_inside_or_new_line() {
+        let mut p = project();
+        let s = add_word(&mut p, Selection::word(0, 0), 1.7, "x", 0);
+        assert_eq!(s, Selection::word(0, 2));
+        let s = add_word(&mut p, Selection::default(), 5.0, "y", 0);
+        assert_eq!(s, Selection::word(1, 0));
+        assert_eq!(p.lines.len(), 3);
+    }
+
+    #[test]
+    fn delete_last_word_removes_line() {
+        let mut p = project();
+        let s = delete(&mut p, Selection::word(1, 0));
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(s, Selection::default());
+    }
+
+    #[test]
+    fn shift_range() {
+        let mut p = project();
+        shift(&mut p, 0.0, 5.0, 0.5);
+        assert_eq!(p.lines[0].words[0].start, 1.5);
+        assert_eq!(p.lines[1].words[0].start, 10.0);
+    }
+}

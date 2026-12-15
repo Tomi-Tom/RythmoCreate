@@ -1,20 +1,17 @@
 //! Isolation des voix (UVR MDX-Net « Voc_FT », ONNX) : retire musique et bruitages avant
 //! la transcription. Traitement en flux : la mémoire reste constante quelle que soit la durée.
 
-use crate::audio::SAMPLE_RATE;
-use crate::media::ffmpeg_bin;
-use crate::models;
-use anyhow::{anyhow, bail, Context, Result};
+use super::VoiceIsolator;
+use crate::media::audio::SAMPLE_RATE;
+use crate::media::AudioSource;
+use crate::models::{self, UVR_VOC_FT};
+use crate::task::Task;
+use anyhow::{anyhow, Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use std::io::Read;
-use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
-
-pub const MODEL_FILE: &str = "uvr-mdx-net-voc-ft.onnx";
-pub const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/UVR-MDX-NET-Voc_FT.onnx";
 
 const SR: usize = 44_100;
 const N_FFT: usize = 6144;
@@ -36,18 +33,8 @@ pub struct Separator {
 }
 
 impl Separator {
-    pub fn load(threads: usize, use_gpu: bool, mut progress: impl FnMut(u64, u64)) -> Result<Separator> {
-        let path = models::ensure(MODEL_FILE, MODEL_URL, |d, t| progress(d, t))?;
-        let env = models::ort_env()?;
-        let mut builder = Session::builder(env).map_err(|e| anyhow!("{e}"))?.with_intra_threads(threads).map_err(|e| anyhow!("{e}"))?;
-        if use_gpu {
-            #[cfg(feature = "cuda")]
-            {
-                builder = builder.with_execution_providers([ort::ep::CUDA::default().build()]).map_err(|e| anyhow!("{e}"))?;
-            }
-        }
-        let _ = use_gpu;
-        let session = builder.commit_from_file(&path).map_err(|e| anyhow!("chargement {} : {e}", path.display()))?;
+    pub fn load(threads: usize, use_gpu: bool, task: &mut Task) -> Result<Separator> {
+        let session = models::onnx_session(&UVR_VOC_FT, threads, use_gpu, task)?;
         // Fenêtre de Hann périodique (torch.hann_window).
         let window = (0..N_FFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()).collect();
         let mut planner = FftPlanner::new();
@@ -202,71 +189,71 @@ impl Resampler {
     }
 }
 
-/// Extrait la piste `track` sur `[start, start+duration]`, isole les voix et renvoie du mono 16 kHz.
-/// `progress(secondes_traitées, total)` renvoie `false` pour annuler.
-pub fn isolate_voices(sep: &mut Separator, media: &Path, track: usize, start: f64, duration: Option<f64>, total_secs: f64, mut progress: impl FnMut(f64, f64) -> bool) -> Result<Vec<f32>> {
-    let mut cmd = Command::new(ffmpeg_bin());
-    cmd.args(["-v", "error", "-nostdin"]);
-    if start > 0.0 {
-        cmd.args(["-ss", &start.to_string()]);
+impl VoiceIsolator for Separator {
+    fn isolate(&mut self, source: &AudioSource, task: &mut Task) -> Result<Vec<f32>> {
+        let total_secs = source.seconds()?;
+        let mut child = source.command(SR as u32, 2).stderr(std::process::Stdio::null()).spawn().context("impossible de lancer ffmpeg")?;
+        let mut stdout = std::io::BufReader::with_capacity(1 << 20, child.stdout.take().context("stdout ffmpeg")?);
+        let result = self.run(&mut stdout, total_secs, task);
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        result
     }
-    if let Some(d) = duration {
-        cmd.args(["-t", &d.to_string()]);
-    }
-    cmd.arg("-i").arg(media).args(["-map", &format!("0:a:{track}"), "-ac", "2", "-ar", &SR.to_string(), "-f", "f32le", "pipe:1"]);
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("impossible de lancer ffmpeg")?;
-    let mut stdout = std::io::BufReader::with_capacity(1 << 20, child.stdout.take().context("stdout ffmpeg")?);
+}
 
-    // Tampons stéréo, précédés de TRIM zéros (comme l'implémentation de référence).
-    let mut l: Vec<f32> = vec![0.0; TRIM];
-    let mut r: Vec<f32> = vec![0.0; TRIM];
-    let mut resampler = Resampler::new();
-    let mut out16 = Vec::new();
-    let mut consumed = 0usize; // échantillons d'entrée réels lus
-    let mut produced = 0usize; // échantillons de sortie (44,1 kHz) émis
-    let mut eof = false;
-    let mut bytes = vec![0u8; 8 * 16384];
-    loop {
-        // Remplit jusqu'à une fenêtre complète.
-        while !eof && l.len() < CHUNK {
-            let n = read_full(&mut stdout, &mut bytes)?;
-            if n == 0 {
-                eof = true;
+impl Separator {
+    /// Boucle de traitement en flux sur un PCM stéréo 44,1 kHz (f32le).
+    fn run(&mut self, stdout: &mut impl Read, total_secs: f64, task: &mut Task) -> Result<Vec<f32>> {
+        // Tampons stéréo, précédés de TRIM zéros (comme l'implémentation de référence).
+        let mut l: Vec<f32> = vec![0.0; TRIM];
+        let mut r: Vec<f32> = vec![0.0; TRIM];
+        let mut resampler = Resampler::new();
+        let mut out16 = Vec::new();
+        let mut consumed = 0usize; // échantillons d'entrée réels lus
+        let mut produced = 0usize; // échantillons de sortie (44,1 kHz) émis
+        let mut eof = false;
+        let mut bytes = vec![0u8; 8 * 16384];
+        loop {
+            // Remplit jusqu'à une fenêtre complète.
+            while !eof && l.len() < CHUNK {
+                let n = read_full(stdout, &mut bytes)?;
+                if n == 0 {
+                    eof = true;
+                    break;
+                }
+                for fr in bytes[..n - n % 8].chunks_exact(8) {
+                    l.push(f32::from_le_bytes([fr[0], fr[1], fr[2], fr[3]]));
+                    r.push(f32::from_le_bytes([fr[4], fr[5], fr[6], fr[7]]));
+                    consumed += 1;
+                }
+            }
+            if l.len() <= TRIM || produced >= consumed {
                 break;
             }
-            for fr in bytes[..n - n % 8].chunks_exact(8) {
-                l.push(f32::from_le_bytes([fr[0], fr[1], fr[2], fr[3]]));
-                r.push(f32::from_le_bytes([fr[4], fr[5], fr[6], fr[7]]));
-                consumed += 1;
+            let real = l.len();
+            l.resize(CHUNK.max(real), 0.0);
+            r.resize(CHUNK.max(real), 0.0);
+            let [vl, vr] = self.process_chunk(&l[..CHUNK], &r[..CHUNK])?;
+            // Partie utile : [TRIM, TRIM+GEN), bornée par ce qui reste réellement à produire.
+            let take = GEN.min(consumed - produced);
+            let mono: Vec<f32> = (0..take).map(|i| 0.5 * (vl[TRIM + i] + vr[TRIM + i])).collect();
+            produced += take;
+            let last = eof && produced >= consumed;
+            resampler.push(&mono, &mut out16, last);
+            let done = produced as f64 / SR as f64;
+            task.step(format!("Isolation des voix ({:.0} %)", done * 100.0 / total_secs.max(1e-6)), Some((done / total_secs.max(1e-6)) as f32))?;
+            if last {
+                break;
             }
+            l.drain(..GEN.min(l.len()));
+            r.drain(..GEN.min(r.len()));
+            l.truncate(real.saturating_sub(GEN));
+            r.truncate(real.saturating_sub(GEN));
         }
-        if l.len() <= TRIM || produced >= consumed {
-            break;
-        }
-        let real = l.len();
-        l.resize(CHUNK.max(real), 0.0);
-        r.resize(CHUNK.max(real), 0.0);
-        let [vl, vr] = sep.process_chunk(&l[..CHUNK], &r[..CHUNK])?;
-        // Partie utile : [TRIM, TRIM+GEN), bornée par ce qui reste réellement à produire.
-        let take = GEN.min(consumed - produced);
-        let mono: Vec<f32> = (0..take).map(|i| 0.5 * (vl[TRIM + i] + vr[TRIM + i])).collect();
-        produced += take;
-        let last = eof && produced >= consumed;
-        resampler.push(&mono, &mut out16, last);
-        if !progress(produced as f64 / SR as f64, total_secs) {
-            let _ = child.kill();
-            bail!("annulé");
-        }
-        if last {
-            break;
-        }
-        l.drain(..GEN.min(l.len()));
-        r.drain(..GEN.min(r.len()));
-        l.truncate(real.saturating_sub(GEN));
-        r.truncate(real.saturating_sub(GEN));
+        Ok(out16)
     }
-    let _ = child.wait();
-    Ok(out16)
 }
 
 fn read_full(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {

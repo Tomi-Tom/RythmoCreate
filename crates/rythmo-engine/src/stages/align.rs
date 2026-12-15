@@ -4,43 +4,23 @@
 //! Pour chaque réplique : fenêtre audio → probabilités par trame (20 ms) et par caractère
 //! → Viterbi CTC contraint au texte → trames occupées par chaque mot.
 
-use crate::audio::SAMPLE_RATE;
-use crate::models;
+use super::{AlignStats, WordAligner};
+use crate::media::audio::SAMPLE_RATE;
+use crate::models::{self, alignment_for};
+use crate::task::Task;
 use anyhow::{anyhow, bail, Result};
 use ort::session::Session;
 use ort::value::Tensor;
-use rythmo_core::Project;
+use rythmo_core::Line;
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
-/// Modèle d'alignement pour une langue.
-pub struct AlignModelSpec {
-    pub file: &'static str,
-    pub url: &'static str,
-    pub vocab_file: &'static str,
-    pub vocab_url: &'static str,
+/// Vrai si un modèle d'alignement existe pour cette langue.
+pub fn supports(lang: &str) -> bool {
+    alignment_for(lang).is_some()
 }
 
-pub fn model_for(lang: &str) -> Option<AlignModelSpec> {
-    match lang {
-        // jonatasgrosman/wav2vec2-large-xlsr-53-french (Apache-2.0), export ONNX int8.
-        "fr" => Some(AlignModelSpec {
-            file: "wav2vec2-fr-xlsr53-int8.onnx",
-            url: "https://huggingface.co/XDcobra/wav2vec2-large-xlsr-53-french-ONNX/resolve/3c0b587393628693a0188aef25d29d6212dc8130/onnx/model_int8.onnx",
-            vocab_file: "wav2vec2-fr-xlsr53-vocab.json",
-            vocab_url: "https://huggingface.co/XDcobra/wav2vec2-large-xlsr-53-french-ONNX/resolve/3c0b587393628693a0188aef25d29d6212dc8130/vocab.json",
-        }),
-        // facebook/wav2vec2-base-960h (Apache-2.0), export ONNX int8.
-        "en" => Some(AlignModelSpec {
-            file: "wav2vec2-en-base960h-int8.onnx",
-            url: "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/729c1a6730fb549c20a1c73a3d3f96f11020225e/onnx/model_quantized.onnx",
-            vocab_file: "wav2vec2-en-base960h-vocab.json",
-            vocab_url: "https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/729c1a6730fb549c20a1c73a3d3f96f11020225e/vocab.json",
-        }),
-        _ => None,
-    }
-}
-
+/// Aligneur CTC (wav2vec2 à caractères).
 pub struct Aligner {
     session: Session,
     vocab: HashMap<char, usize>,
@@ -53,11 +33,9 @@ pub struct Aligner {
 const MARGIN: f64 = 0.3;
 
 impl Aligner {
-    pub fn load(lang: &str, threads: usize, use_gpu: bool, mut progress: impl FnMut(&str, u64, u64)) -> Result<Aligner> {
-        let spec = model_for(lang).ok_or_else(|| anyhow!("pas de modèle d'alignement pour la langue « {lang} »"))?;
-        let vocab_path = models::ensure(spec.vocab_file, spec.vocab_url, |d, t| progress(spec.vocab_file, d, t))?;
-        let model_path = models::ensure(spec.file, spec.url, |d, t| progress(spec.file, d, t))?;
-
+    pub fn load(lang: &str, threads: usize, use_gpu: bool, task: &mut Task) -> Result<Aligner> {
+        let (model, vocab_spec) = alignment_for(lang).ok_or_else(|| anyhow!("pas de modèle d'alignement pour la langue « {lang} »"))?;
+        let vocab_path = vocab_spec.ensure(task)?;
         let raw: HashMap<String, usize> = serde_json::from_str(&std::fs::read_to_string(vocab_path)?)?;
         let mut vocab = HashMap::new();
         for (k, v) in &raw {
@@ -70,15 +48,7 @@ impl Aligner {
         let word_sep = raw.get("|").copied();
         let uppercase = vocab.contains_key(&'A') && !vocab.contains_key(&'a');
 
-        let env = models::ort_env()?;
-        let mut builder = Session::builder(env).map_err(|e| anyhow!("{e}"))?.with_intra_threads(threads).map_err(|e| anyhow!("{e}"))?;
-        if use_gpu {
-            #[cfg(feature = "cuda")]
-            {
-                builder = builder.with_execution_providers([ort::ep::CUDA::default().build()]).map_err(|e| anyhow!("{e}"))?;
-            }
-        }
-        let session = builder.commit_from_file(&model_path).map_err(|e| anyhow!("chargement {} : {e}", model_path.display()))?;
+        let session = models::onnx_session(&model, threads, use_gpu, task)?;
         Ok(Aligner { session, vocab, blank, word_sep, uppercase })
     }
 
@@ -133,20 +103,21 @@ impl Aligner {
         Ok((logp, frames, v))
     }
 
-    /// Recale tous les mots du projet. `pcm` commence à `offset` secondes dans le film.
-    pub fn align_project(&mut self, project: &mut Project, pcm: &[f32], offset: f64, mut progress: impl FnMut(usize, usize) -> bool) -> Result<AlignStats> {
+}
+
+impl WordAligner for Aligner {
+    /// Recale tous les mots. `pcm` commence à `offset` secondes dans le film ; `lines` triées.
+    fn align(&mut self, lines: &mut [Line], pcm: &[f32], offset: f64, task: &mut Task) -> Result<AlignStats> {
         let sr = SAMPLE_RATE as f64;
         let audio_end = offset + pcm.len() as f64 / sr;
         let mut stats = AlignStats::default();
-        let count = project.lines.len();
+        let count = lines.len();
         for li in 0..count {
-            if !progress(li, count) {
-                bail!("annulé");
-            }
-            let (start, end) = (project.lines[li].start(), project.lines[li].end());
+            task.count("Calage mot par mot", li, count)?;
+            let (start, end) = (lines[li].start(), lines[li].end());
             // Fenêtre : marge, sans empiéter sur les répliques voisines.
-            let prev_end = if li > 0 { project.lines[li - 1].end() } else { f64::NEG_INFINITY };
-            let next_start = project.lines.get(li + 1).map_or(f64::INFINITY, |l| l.start());
+            let prev_end = if li > 0 { lines[li - 1].end() } else { f64::NEG_INFINITY };
+            let next_start = lines.get(li + 1).map_or(f64::INFINITY, |l| l.start());
             let w0 = (start - MARGIN).max(prev_end.min(start)).max(offset);
             let w1 = (end + MARGIN).min(next_start.max(end)).min(audio_end);
             if w1 - w0 < 0.1 {
@@ -159,7 +130,7 @@ impl Aligner {
             let frame_dur = (w1 - w0) / frames as f64;
 
             // Séquence de cibles + correspondance cible → mot.
-            let words = &project.lines[li].words;
+            let words = &lines[li].words;
             let mut targets: Vec<usize> = Vec::new();
             let mut owner: Vec<Option<usize>> = Vec::new();
             for (wi, w) in words.iter().enumerate() {
@@ -192,7 +163,7 @@ impl Aligner {
                     s.1 = f;
                 }
             }
-            let words = &mut project.lines[li].words;
+            let words = &mut lines[li].words;
             for (wi, s) in span.iter().enumerate() {
                 if let Some((f0, f1)) = s {
                     words[wi].start = w0 + *f0 as f64 * frame_dur;
@@ -212,16 +183,9 @@ impl Aligner {
                 }
             }
         }
-        progress(count, count);
-        project.normalize();
+        task.count("Calage mot par mot", count, count)?;
         Ok(stats)
     }
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AlignStats {
-    pub aligned: usize,
-    pub skipped: usize,
 }
 
 /// Viterbi CTC : pour chaque trame, l'indice de la cible émise (ou `None` pour blanc).

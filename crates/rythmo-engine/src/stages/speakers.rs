@@ -1,16 +1,15 @@
 //! Identification des locuteurs (« diarisation ») : empreinte vocale par réplique
 //! (WeSpeaker ResNet34, ONNX) puis regroupement hiérarchique par similarité cosinus.
 
-use crate::audio::SAMPLE_RATE;
-use crate::models;
+use super::SpeakerIdentifier;
+use crate::media::audio::SAMPLE_RATE;
+use crate::models::{self, SPEAKER_RESNET34};
+use crate::task::Task;
 use anyhow::{anyhow, bail, Result};
 use ort::session::Session;
 use ort::value::Tensor;
 use rustfft::{num_complex::Complex32, FftPlanner};
-use rythmo_core::{Project, Speaker, PALETTE};
-
-pub const MODEL_FILE: &str = "wespeaker-voxceleb-resnet34-lm.onnx";
-pub const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx";
+use rythmo_core::Line;
 
 const N_MELS: usize = 80;
 const FRAME: usize = 400; // 25 ms
@@ -105,15 +104,8 @@ pub struct SpeakerModel {
 }
 
 impl SpeakerModel {
-    pub fn load(threads: usize, mut progress: impl FnMut(u64, u64)) -> Result<SpeakerModel> {
-        let path = models::ensure(MODEL_FILE, MODEL_URL, |d, t| progress(d, t))?;
-        let env = models::ort_env()?;
-        let session = Session::builder(env)
-            .map_err(|e| anyhow!("{e}"))?
-            .with_intra_threads(threads)
-            .map_err(|e| anyhow!("{e}"))?
-            .commit_from_file(&path)
-            .map_err(|e| anyhow!("chargement {} : {e}", path.display()))?;
+    pub fn load(threads: usize, use_gpu: bool, task: &mut Task) -> Result<SpeakerModel> {
+        let session = models::onnx_session(&SPEAKER_RESNET34, threads, use_gpu, task)?;
         Ok(SpeakerModel { session, mel: MelBank::new(), fft: FftPlanner::new().plan_fft_forward(NFFT) })
     }
 
@@ -196,49 +188,43 @@ pub fn cluster(embs: &[Vec<f32>], weights: &[f32], num: Option<usize>, threshold
     label.iter().map(|l| { let k = map.len(); *map.entry(*l).or_insert(k) }).collect()
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DiarizeStats {
-    pub speakers: usize,
-    pub lines: usize,
+impl SpeakerIdentifier for SpeakerModel {
+    fn identify(&mut self, lines: &[Line], pcm: &[f32], offset: f64, num: Option<usize>, task: &mut Task) -> Result<Vec<usize>> {
+        let sr = SAMPLE_RATE as f64;
+        let n = lines.len();
+        let mut embs: Vec<Option<Vec<f32>>> = vec![None; n];
+        let mut durations = vec![0f32; n];
+        for (i, line) in lines.iter().enumerate() {
+            task.count("Identification des locuteurs", i, n)?;
+            let (mut a, mut b) = (line.start() - offset, line.end() - offset);
+            durations[i] = (b - a).max(0.0) as f32;
+            if b - a > MAX_SEGMENT_S {
+                let mid = (a + b) / 2.0;
+                a = mid - MAX_SEGMENT_S / 2.0;
+                b = mid + MAX_SEGMENT_S / 2.0;
+            }
+            let (ia, ib) = ((a.max(0.0) * sr) as usize, ((b * sr) as usize).min(pcm.len()));
+            if ib > ia {
+                embs[i] = self.embed(&pcm[ia..ib]).ok();
+            }
+        }
+        task.count("Identification des locuteurs", n, n)?;
+        Ok(assign_labels(&embs, &durations, num))
+    }
 }
 
-/// Attribue un locuteur à chaque réplique du projet. `pcm` commence à `offset` s dans le film.
-/// `num` impose le nombre de locuteurs ; sinon il est estimé.
-pub fn diarize(project: &mut Project, model: &mut SpeakerModel, pcm: &[f32], offset: f64, num: Option<usize>, mut progress: impl FnMut(usize, usize) -> bool) -> Result<DiarizeStats> {
-    let sr = SAMPLE_RATE as f64;
-    let n = project.lines.len();
-    let mut embs: Vec<Option<Vec<f32>>> = vec![None; n];
-    let mut durations = vec![0f32; n];
-    for (i, line) in project.lines.iter().enumerate() {
-        if !progress(i, n) {
-            bail!("annulé");
-        }
-        let (mut a, mut b) = (line.start() - offset, line.end() - offset);
-        durations[i] = (b - a).max(0.0) as f32;
-        if b - a > MAX_SEGMENT_S {
-            let mid = (a + b) / 2.0;
-            a = mid - MAX_SEGMENT_S / 2.0;
-            b = mid + MAX_SEGMENT_S / 2.0;
-        }
-        let (ia, ib) = (((a.max(0.0)) * sr) as usize, ((b * sr) as usize).min(pcm.len()));
-        if ib <= ia {
-            continue;
-        }
-        embs[i] = model.embed(&pcm[ia..ib]).ok();
-    }
-    progress(n, n);
-
-    // Regroupement sur les répliques fiables.
+/// Regroupe les répliques fiables puis rattache les autres au groupe le plus proche.
+pub fn assign_labels(embs: &[Option<Vec<f32>>], durations: &[f32], num: Option<usize>) -> Vec<usize> {
+    let n = embs.len();
     let reliable: Vec<usize> = (0..n).filter(|&i| embs[i].is_some() && durations[i] as f64 >= MIN_RELIABLE_S).collect();
     if reliable.is_empty() {
-        bail!("pas assez de parole pour identifier les voix");
+        return vec![0; n];
     }
     let vecs: Vec<Vec<f32>> = reliable.iter().map(|&i| embs[i].clone().unwrap()).collect();
     let w: Vec<f32> = reliable.iter().map(|&i| durations[i]).collect();
     let labels = cluster(&vecs, &w, num.map(|k| k.min(vecs.len())), DEFAULT_THRESHOLD);
     let k = labels.iter().max().map_or(1, |m| m + 1);
 
-    // Centroïdes, puis rattachement des répliques courtes au plus proche.
     let mut centroids = vec![vec![0f32; vecs[0].len()]; k];
     for (v, &l) in vecs.iter().zip(&labels) {
         for (c, x) in centroids[l].iter_mut().zip(v) {
@@ -263,22 +249,7 @@ pub fn diarize(project: &mut Project, model: &mut SpeakerModel, pcm: &[f32], off
             None => if i > 0 { assign[i - 1] } else { 0 },
         };
     }
-
-    // Locuteurs du projet : on garde les noms existants dans l'ordre, on complète.
-    let lanes = project.style.lanes.max(1);
-    let old: Vec<Speaker> = project.speakers.clone();
-    project.speakers = (0..k)
-        .map(|s| Speaker {
-            id: s as u32,
-            name: old.get(s).map(|o| o.name.clone()).filter(|nm| !nm.starts_with("Voix ") && !nm.starts_with("Locuteur ")).unwrap_or_else(|| format!("Locuteur {}", s + 1)),
-            color: old.get(s).map(|o| o.color).unwrap_or(PALETTE[s % PALETTE.len()]),
-            lane: s as u32 % lanes,
-        })
-        .collect();
-    for (line, a) in project.lines.iter_mut().zip(&assign) {
-        line.speaker = *a as u32;
-    }
-    Ok(DiarizeStats { speakers: k, lines: n })
+    assign
 }
 
 #[cfg(test)]

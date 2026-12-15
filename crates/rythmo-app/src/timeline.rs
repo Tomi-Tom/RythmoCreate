@@ -1,6 +1,6 @@
 //! Timeline éditable : règle, forme d'onde, plans, mots par piste (déplacer / étirer à la souris).
 
-use crate::jobs::PEAKS_PER_SEC;
+use crate::waveform::PEAKS_PER_SEC;
 use crate::theme::{ACCENT, BG0, BG2, LINE, PLAYHEAD, TEXT2};
 use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rythmo_core::{Project, Rgba};
@@ -11,11 +11,7 @@ const LANE_H: f32 = 46.0;
 const EDGE_PX: f32 = 6.0;
 const MIN_WORD: f64 = 0.03;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Selection {
-    pub line: Option<usize>,
-    pub word: Option<usize>,
-}
+pub use rythmo_core::edit::Selection;
 
 #[derive(Clone, Copy, PartialEq)]
 enum DragKind {
