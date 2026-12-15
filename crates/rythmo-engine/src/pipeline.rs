@@ -92,8 +92,8 @@ pub fn analyze(opts: &AnalyzeOptions, task: &mut Task) -> Result<Project> {
     project.normalize();
 
     if opts.speakers && project.lines.len() > 1 {
-        let labels = SpeakerModel::load(threads, opts.use_gpu, task)?.identify(&project.lines, &pcm, opts.start, opts.num_speakers, task)?;
-        project.apply_speaker_labels(&labels);
+        let mut model = SpeakerModel::load(threads, opts.use_gpu, task)?;
+        identify_into(&mut project, &mut model, &pcm, opts.start, opts.num_speakers, task)?;
     }
     if opts.cuts {
         task.step("Détection des changements de plan…", None)?;
@@ -106,9 +106,32 @@ pub fn analyze(opts: &AnalyzeOptions, task: &mut Task) -> Result<Project> {
 pub fn identify_speakers(project: &mut Project, audio_track: usize, num: Option<usize>, use_gpu: bool, task: &mut Task) -> Result<usize> {
     task.step("Extraction de l'audio…", None)?;
     let pcm = AudioSource::new(&project.media, audio_track).pcm16k()?;
-    let labels = SpeakerModel::load(default_threads(), use_gpu, task)?.identify(&project.lines, &pcm, 0.0, num, task)?;
-    project.apply_speaker_labels(&labels);
+    let mut model = SpeakerModel::load(default_threads(), use_gpu, task)?;
+    identify_into(project, &mut model, &pcm, 0.0, num, task)?;
     Ok(project.speakers.len())
+}
+
+/// Découpe aux changements de voix, identifie, puis recolle les morceaux d'une même réplique
+/// d'origine attribués à la même voix.
+fn identify_into(project: &mut Project, model: &mut impl SpeakerIdentifier, pcm: &[f32], offset: f64, num: Option<usize>, task: &mut Task) -> Result<()> {
+    let pieces = model.segment(&project.lines, pcm, offset, task)?;
+    let lines: Vec<_> = pieces.iter().map(|(_, l)| l.clone()).collect();
+    let labels = model.identify(&lines, pcm, offset, num, task)?;
+    let mut merged: Vec<rythmo_core::Line> = Vec::new();
+    let mut merged_labels: Vec<usize> = Vec::new();
+    let mut last_origin = usize::MAX;
+    for ((origin, line), label) in pieces.into_iter().zip(labels) {
+        if origin == last_origin && merged_labels.last() == Some(&label) {
+            merged.last_mut().unwrap().words.extend(line.words);
+        } else {
+            merged.push(line);
+            merged_labels.push(label);
+        }
+        last_origin = origin;
+    }
+    project.lines = merged;
+    project.apply_speaker_labels(&merged_labels);
+    Ok(())
 }
 
 /// Recale uniquement les répliques comprises dans [from, to] (n'extrait que l'audio utile).

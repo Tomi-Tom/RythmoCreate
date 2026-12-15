@@ -27,6 +27,12 @@ pub trait WordAligner {
 
 /// Regroupe les répliques par voix.
 pub trait SpeakerIdentifier {
+    /// Découpe les répliques qui changent de voix en cours de route. Renvoie les morceaux avec
+    /// l'indice de la réplique d'origine (par défaut : aucun découpage).
+    fn segment(&mut self, lines: &[Line], _pcm: &[f32], _offset: f64, _task: &mut Task) -> Result<Vec<(usize, Line)>> {
+        Ok(lines.iter().cloned().enumerate().collect())
+    }
+
     /// Une étiquette de locuteur par réplique (0, 1, 2… dans l'ordre d'apparition).
     fn identify(&mut self, lines: &[Line], pcm: &[f32], offset: f64, num: Option<usize>, task: &mut Task) -> Result<Vec<usize>>;
 }

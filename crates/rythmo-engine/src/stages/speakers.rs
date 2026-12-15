@@ -188,7 +188,68 @@ pub fn cluster(embs: &[Vec<f32>], weights: &[f32], num: Option<usize>, threshold
     label.iter().map(|l| { let k = map.len(); *map.entry(*l).or_insert(k) }).collect()
 }
 
+/// Durée d'audio comparée de part et d'autre d'une frontière de mots (s).
+const CHANGE_WINDOW_S: f64 = 1.5;
+/// Durée minimale de chaque côté d'une coupure (s).
+const MIN_PIECE_S: f64 = 0.7;
+/// Similarité en dessous de laquelle les deux côtés sont considérés comme deux voix.
+pub const CHANGE_THRESHOLD: f32 = 0.25;
+
+impl SpeakerModel {
+    fn embed_span(&mut self, pcm: &[f32], offset: f64, a: f64, b: f64) -> Option<Vec<f32>> {
+        let sr = SAMPLE_RATE as f64;
+        let (ia, ib) = (((a - offset).max(0.0) * sr) as usize, (((b - offset) * sr) as usize).min(pcm.len()));
+        if ib <= ia {
+            return None;
+        }
+        self.embed(&pcm[ia..ib]).ok()
+    }
+
+    /// Coupe récursivement une réplique là où la voix change le plus nettement.
+    fn split_line(&mut self, line: Line, pcm: &[f32], offset: f64, out: &mut Vec<Line>) {
+        let (start, end) = (line.start(), line.end());
+        let mut best: Option<(f32, usize)> = None;
+        if end - start >= 2.0 * MIN_PIECE_S && line.words.len() >= 2 {
+            for i in 1..line.words.len() {
+                let b = (line.words[i - 1].end + line.words[i].start) / 2.0;
+                if b - start < MIN_PIECE_S || end - b < MIN_PIECE_S {
+                    continue;
+                }
+                let left = self.embed_span(pcm, offset, (b - CHANGE_WINDOW_S).max(start), b);
+                let right = self.embed_span(pcm, offset, b, (b + CHANGE_WINDOW_S).min(end));
+                if let (Some(l), Some(r)) = (left, right) {
+                    let s = dot(&l, &r);
+                    if best.is_none_or(|(bs, _)| s < bs) {
+                        best = Some((s, i));
+                    }
+                }
+            }
+        }
+        match best {
+            Some((s, i)) if s < CHANGE_THRESHOLD => {
+                let mut left = line;
+                let right_words = left.words.split_off(i);
+                let right = Line { speaker: left.speaker, words: right_words };
+                self.split_line(left, pcm, offset, out);
+                self.split_line(right, pcm, offset, out);
+            }
+            _ => out.push(line),
+        }
+    }
+}
+
 impl SpeakerIdentifier for SpeakerModel {
+    fn segment(&mut self, lines: &[Line], pcm: &[f32], offset: f64, task: &mut Task) -> Result<Vec<(usize, Line)>> {
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            task.count("Détection des changements de voix", i, lines.len())?;
+            let mut pieces = Vec::new();
+            self.split_line(line.clone(), pcm, offset, &mut pieces);
+            out.extend(pieces.into_iter().map(|p| (i, p)));
+        }
+        Ok(out)
+    }
+
     fn identify(&mut self, lines: &[Line], pcm: &[f32], offset: f64, num: Option<usize>, task: &mut Task) -> Result<Vec<usize>> {
         let sr = SAMPLE_RATE as f64;
         let n = lines.len();
@@ -213,6 +274,41 @@ impl SpeakerIdentifier for SpeakerModel {
     }
 }
 
+/// En estimation automatique : une « voix » qui parle moins de `MIN_SPEAKER_S` (ou de 2 % du
+/// temps de parole) est le plus souvent un artefact ; ses répliques rejoignent la voix la plus proche.
+const MIN_SPEAKER_S: f32 = 4.0;
+
+fn absorb_small_clusters(vecs: &[Vec<f32>], weights: &[f32], labels: Vec<usize>) -> Vec<usize> {
+    let k = labels.iter().max().map_or(0, |m| m + 1);
+    let total: f32 = weights.iter().sum();
+    let mut dur = vec![0f32; k];
+    for (l, w) in labels.iter().zip(weights) {
+        dur[*l] += w;
+    }
+    let big: Vec<usize> = (0..k).filter(|&c| dur[c] >= MIN_SPEAKER_S.max(0.02 * total)).collect();
+    if big.is_empty() || big.len() == k {
+        return labels;
+    }
+    let centroid = |c: usize| -> Vec<f32> {
+        let mut m = vec![0f32; vecs[0].len()];
+        for (v, _) in vecs.iter().zip(&labels).filter(|(_, l)| **l == c) {
+            m.iter_mut().zip(v).for_each(|(a, b)| *a += b);
+        }
+        let n = m.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+        m.iter_mut().for_each(|x| *x /= n);
+        m
+    };
+    let cents: Vec<(usize, Vec<f32>)> = big.iter().map(|&c| (c, centroid(c))).collect();
+    let relabeled: Vec<usize> = labels
+        .iter()
+        .zip(vecs)
+        .map(|(&l, v)| if big.contains(&l) { l } else { cents.iter().max_by(|a, b| dot(v, &a.1).total_cmp(&dot(v, &b.1))).map(|c| c.0).unwrap_or(l) })
+        .collect();
+    // Renumérotation par ordre d'apparition.
+    let mut map = std::collections::HashMap::new();
+    relabeled.iter().map(|l| { let n = map.len(); *map.entry(*l).or_insert(n) }).collect()
+}
+
 /// Regroupe les répliques fiables puis rattache les autres au groupe le plus proche.
 pub fn assign_labels(embs: &[Option<Vec<f32>>], durations: &[f32], num: Option<usize>) -> Vec<usize> {
     let n = embs.len();
@@ -222,7 +318,10 @@ pub fn assign_labels(embs: &[Option<Vec<f32>>], durations: &[f32], num: Option<u
     }
     let vecs: Vec<Vec<f32>> = reliable.iter().map(|&i| embs[i].clone().unwrap()).collect();
     let w: Vec<f32> = reliable.iter().map(|&i| durations[i]).collect();
-    let labels = cluster(&vecs, &w, num.map(|k| k.min(vecs.len())), DEFAULT_THRESHOLD);
+    let mut labels = cluster(&vecs, &w, num.map(|k| k.min(vecs.len())), DEFAULT_THRESHOLD);
+    if num.is_none() {
+        labels = absorb_small_clusters(&vecs, &w, labels);
+    }
     let k = labels.iter().max().map_or(1, |m| m + 1);
 
     let mut centroids = vec![vec![0f32; vecs[0].len()]; k];
@@ -266,6 +365,16 @@ mod tests {
         assert_eq!(l, vec![0, 1, 0, 1]);
         let l = cluster(&[vec![1.0, 0.0], vec![0.0, 1.0]], &[1.0; 2], Some(1), 0.5);
         assert_eq!(l, vec![0, 0]);
+    }
+
+    #[test]
+    fn tiny_cluster_is_absorbed() {
+        let a = vec![1.0, 0.0];
+        let b = vec![0.0, 1.0];
+        let labels = absorb_small_clusters(&[a.clone(), a.clone(), b], &[10.0, 10.0, 1.0], vec![0, 0, 1]);
+        assert_eq!(labels, vec![0, 0, 0]);
+        let labels = absorb_small_clusters(&[a.clone(), vec![0.0, 1.0]], &[10.0, 10.0], vec![0, 1]);
+        assert_eq!(labels, vec![0, 1]);
     }
 
     #[test]
