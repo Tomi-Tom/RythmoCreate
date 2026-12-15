@@ -6,10 +6,11 @@ RythmoCreate est distribué sous licence MIT. Il intègre ou télécharge les co
 
 | composant | licence | rôle |
 |-----------|---------|------|
-| FFmpeg (build statique) | GPL v3 (voir ffmpeg-GPLv3.txt) — sources : https://ffmpeg.org | décodage, encodage vidéo/audio |
+| FFmpeg 9.1 (build BtbN, GPL) | GPL v3 (voir ffmpeg-LICENSE.txt) — sources : https://ffmpeg.org, recette : https://github.com/BtbN/FFmpeg-Builds | décodage, encodage vidéo/audio |
 | yt-dlp | Unlicense — https://github.com/yt-dlp/yt-dlp | ouverture d'adresses web (optionnel) |
 | whisper.cpp | MIT | transcription |
 | ONNX Runtime | MIT | exécution des modèles ONNX |
+| Runtime AppImage type2 | MIT | démarrage de l'AppImage (signature GPG vérifiée) |
 | IBM Plex Sans / Mono | SIL Open Font License 1.1 | police de l'interface et de la bande |
 | Lilita One | SIL Open Font License 1.1 | police « arrondie » de la bande |
 | egui / eframe, tiny-skia, rodio… | MIT / Apache-2.0 | interface, rendu, audio |
