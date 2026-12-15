@@ -134,6 +134,44 @@ pub fn remove_speaker(p: &mut Project, index: usize) {
     }
 }
 
+/// Mot suivant (ou précédent) dans l'ordre du texte, en passant d'une réplique à l'autre.
+pub fn step_word(p: &Project, sel: Selection, forward: bool) -> Selection {
+    let flat: Vec<(usize, usize)> = p.lines.iter().enumerate().flat_map(|(l, line)| (0..line.words.len()).map(move |w| (l, w))).collect();
+    if flat.is_empty() {
+        return Selection::default();
+    }
+    let cur = match (sel.line, sel.word) {
+        (Some(l), Some(w)) => flat.iter().position(|&x| x == (l, w)),
+        (Some(l), None) => flat.iter().position(|&(fl, _)| fl == l),
+        _ => None,
+    };
+    let next = match (cur, forward) {
+        (None, true) => 0,
+        (None, false) => flat.len() - 1,
+        (Some(i), true) => (i + 1).min(flat.len() - 1),
+        (Some(i), false) => i.saturating_sub(1),
+    };
+    Selection::word(flat[next].0, flat[next].1)
+}
+
+/// Décale le mot sélectionné de `delta` secondes, sans chevaucher ses voisins.
+pub fn nudge_word(p: &mut Project, sel: Selection, delta: Seconds) -> bool {
+    let (Some(l), Some(w)) = (sel.line, sel.word) else { return false };
+    let Some(line) = p.lines.get_mut(l) else { return false };
+    if w >= line.words.len() {
+        return false;
+    }
+    let prev_end = if w > 0 { line.words[w - 1].end } else { 0.0 };
+    let next_start = line.words.get(w + 1).map_or(Seconds::INFINITY, |n| n.start);
+    let word = &mut line.words[w];
+    let len = word.end - word.start;
+    let start = (word.start + delta).clamp(prev_end, (next_start - len).max(prev_end));
+    let changed = (start - word.start).abs() > 1e-9;
+    word.start = start;
+    word.end = start + len;
+    changed
+}
+
 /// Décale tout le texte d'un intervalle (correction d'une désynchronisation globale).
 pub fn shift(p: &mut Project, from: Seconds, to: Seconds, delta: Seconds) {
     for line in &mut p.lines {
@@ -197,6 +235,19 @@ mod tests {
         let l = &p.lines[0];
         assert_eq!(l.words.len(), 4);
         assert!((l.start() - 1.0).abs() < 1e-9 && l.end() <= 2.3 + 1e-9);
+    }
+
+    #[test]
+    fn step_and_nudge() {
+        let mut p = project();
+        let s = step_word(&p, Selection::word(0, 2), true);
+        assert_eq!(s, Selection::word(1, 0));
+        assert_eq!(step_word(&p, s, false), Selection::word(0, 2));
+        assert!(nudge_word(&mut p, Selection::word(0, 1), 0.04));
+        assert!((p.lines[0].words[1].start - 1.54).abs() < 1e-9);
+        // Bloqué par le mot suivant (début 2.0, durée 0.3 → départ max 1.7).
+        nudge_word(&mut p, Selection::word(0, 1), 5.0);
+        assert!((p.lines[0].words[1].start - 1.7).abs() < 1e-9);
     }
 
     #[test]
