@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dépendances système (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libclang-dev cmake ffmpeg libxkbcommon-dev libwayland-dev
+
+      - name: Dépendances système (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilation
+        run: cargo build --release --workspace
+
+      - name: Tests
+        run: cargo test --release --workspace
+
+      - name: Binaires
+        uses: actions/upload-artifact@v4
+        with:
+          name: rythmocreate-${{ runner.os }}
+          path: |
+            target/release/rythmo-app
+            target/release/rythmo
+            target/release/rythmo-app.exe
+            target/release/rythmo.exe
+          if-no-files-found: ignore
