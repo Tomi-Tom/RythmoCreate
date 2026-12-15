@@ -3,6 +3,8 @@
 mod app;
 mod jobs;
 mod player;
+mod preview;
+mod theme;
 mod timeline;
 
 fn main() -> eframe::Result<()> {
@@ -13,6 +15,13 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
-    let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
-    eframe::run_native("RythmoCreate", options, Box::new(move |cc| Ok(Box::new(app::RythmoApp::new(cc, arg)))))
+    let mut file = None;
+    let mut mode = None;
+    for a in std::env::args().skip(1) {
+        match a.strip_prefix("--mode=") {
+            Some(m) => mode = Some(m.to_string()),
+            None => file = Some(std::path::PathBuf::from(a)),
+        }
+    }
+    eframe::run_native("RythmoCreate", options, Box::new(move |cc| Ok(Box::new(app::RythmoApp::new(cc, file, mode.as_deref())))))
 }

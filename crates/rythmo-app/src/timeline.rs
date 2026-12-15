@@ -1,6 +1,7 @@
 //! Timeline éditable : règle, forme d'onde, plans, mots par piste (déplacer / étirer à la souris).
 
 use crate::jobs::PEAKS_PER_SEC;
+use crate::theme::{ACCENT, BG0, BG2, LINE, PLAYHEAD, TEXT2};
 use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rythmo_core::{Project, Rgba};
 
@@ -41,12 +42,14 @@ pub struct Timeline {
     pub follow: bool,
     /// Extrait sélectionné (Maj + glisser sur la règle).
     pub range: Option<(f64, f64)>,
+    /// Cadence de la vidéo (pour les timecodes).
+    pub fps: f64,
     drag: Option<Drag>,
 }
 
 impl Default for Timeline {
     fn default() -> Self {
-        Timeline { view_start: 0.0, zoom: 120.0, follow: true, range: None, drag: None }
+        Timeline { view_start: 0.0, zoom: 120.0, follow: true, range: None, fps: 25.0, drag: None }
     }
 }
 
@@ -65,7 +68,7 @@ fn c32(c: Rgba, a: u8) -> Color32 {
 }
 
 fn nice_step(px_per_sec: f32) -> f64 {
-    let min_px = 70.0;
+    let min_px = 100.0;
     for s in [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0] {
         if s as f32 * px_per_sec >= min_px {
             return s;
@@ -74,17 +77,17 @@ fn nice_step(px_per_sec: f32) -> f64 {
     1200.0
 }
 
-pub fn fmt_time(t: f64) -> String {
+/// Timecode HH:MM:SS:FF (images) au format des outils de montage.
+pub fn fmt_tc(t: f64, fps: f64) -> String {
+    let fps = if fps > 1.0 { fps } else { 25.0 };
     let t = t.max(0.0);
-    let h = (t / 3600.0) as u64;
-    let m = ((t % 3600.0) / 60.0) as u64;
-    let s = t % 60.0;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:05.2}")
-    } else {
-        format!("{m:02}:{s:05.2}")
-    }
+    let total = (t * fps + 1e-6).floor() as u64;
+    let nominal = fps.round() as u64;
+    let secs = (t + 1e-9).floor() as u64;
+    let ff = total.saturating_sub((secs as f64 * fps).floor() as u64).min(nominal - 1);
+    format!("{:02}:{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60, ff)
 }
+
 
 impl Timeline {
     #[allow(clippy::too_many_arguments)]
@@ -127,17 +130,18 @@ impl Timeline {
         let t_of = |x: f32| self.view_start + ((x - rect.left()) as f64) / pps;
 
         // Fond
-        painter.rect_filled(rect, 4.0, Color32::from_rgb(22, 20, 34));
+        painter.rect_filled(rect, 4.0, BG0);
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let ruler = Rect::from_min_size(rect.min, Vec2::new(rect.width(), RULER_H));
         let wave = Rect::from_min_size(Pos2::new(rect.left(), ruler.bottom()), Vec2::new(rect.width(), WAVE_H));
         let lanes_top = wave.bottom() + 3.0;
-        painter.rect_filled(ruler, 0.0, Color32::from_rgb(32, 30, 48));
+        painter.rect_filled(ruler, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, BG2);
 
         // Extrait sélectionné
         if let Some((a, b)) = self.range {
             let r = Rect::from_x_y_ranges(x_of(a)..=x_of(b), rect.y_range());
-            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(255, 202, 40, 22));
-            painter.rect_filled(Rect::from_x_y_ranges(x_of(a)..=x_of(b), ruler.y_range()), 0.0, Color32::from_rgba_unmultiplied(255, 202, 40, 90));
+            painter.rect_filled(r, 0.0, ACCENT.gamma_multiply(0.09));
+            painter.rect_filled(Rect::from_x_y_ranges(x_of(a)..=x_of(b), ruler.y_range()), 0.0, ACCENT.gamma_multiply(0.45));
         }
 
         // Règle
@@ -145,16 +149,16 @@ impl Timeline {
         let mut t = (self.view_start / step).floor() * step;
         while t < self.view_start + view_len {
             let x = x_of(t);
-            painter.line_segment([Pos2::new(x, ruler.bottom() - 7.0), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, Color32::GRAY));
+            painter.line_segment([Pos2::new(x, ruler.bottom() - 7.0), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, TEXT2));
             painter.line_segment([Pos2::new(x, ruler.bottom()), Pos2::new(x, rect.bottom())], Stroke::new(1.0, Color32::from_white_alpha(10)));
-            painter.text(Pos2::new(x + 3.0, ruler.top() + 2.0), Align2::LEFT_TOP, fmt_time(t), FontId::monospace(11.0), Color32::LIGHT_GRAY);
+            painter.text(Pos2::new(x + 4.0, ruler.top() + 4.0), Align2::LEFT_TOP, fmt_tc(t, self.fps), FontId::monospace(10.5), TEXT2);
             t += step;
         }
 
         // Forme d'onde
         if !peaks.is_empty() {
             let mid = wave.center().y;
-            let col = Color32::from_rgb(90, 160, 220);
+            let col = TEXT2.gamma_multiply(0.75);
             let mut x = rect.left();
             while x < rect.right() {
                 let t0 = t_of(x);
@@ -191,9 +195,9 @@ impl Timeline {
             let lr = lane_rect(lane);
             let line_sel = sel.line == Some(li);
             let lr_line = Rect::from_x_y_ranges(x_of(line.start()) - 3.0..=x_of(line.end()) + 3.0, lr.y_range());
-            painter.rect_filled(lr_line, 6.0, c32(color, if line_sel { 45 } else { 22 }));
+            painter.rect_filled(lr_line, 3.0, c32(color, if line_sel { 45 } else { 22 }));
             if line_sel {
-                painter.rect_stroke(lr_line, 6.0, Stroke::new(1.0, c32(color, 160)), StrokeKind::Inside);
+                painter.rect_stroke(lr_line, 3.0, Stroke::new(1.0, c32(color, 160)), StrokeKind::Inside);
             }
             for (wi, w) in line.words.iter().enumerate() {
                 let r = Rect::from_x_y_ranges(x_of(w.start)..=x_of(w.end).max(x_of(w.start) + 2.0), lr.top() + 6.0..=lr.bottom() - 6.0);
@@ -201,19 +205,19 @@ impl Timeline {
                     continue;
                 }
                 let selected = line_sel && sel.word == Some(wi);
-                painter.rect_filled(r, 4.0, c32(color, if selected { 230 } else { 150 }));
+                painter.rect_filled(r, 2.0, c32(color, if selected { 235 } else { 140 }));
                 if selected {
-                    painter.rect_stroke(r, 4.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+                    painter.rect_stroke(r, 2.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
                 }
                 let clip = painter.with_clip_rect(r.shrink(2.0).intersect(rect));
-                clip.text(Pos2::new(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, &w.text, FontId::proportional(14.0), Color32::from_rgb(16, 12, 24));
+                clip.text(Pos2::new(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, &w.text, FontId::proportional(12.5), Color32::from_rgb(16, 14, 20));
                 hits.push((r, li, wi));
             }
         }
 
         // Tête de lecture
         let px = x_of(now);
-        painter.line_segment([Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())], Stroke::new(2.0, Color32::from_rgb(255, 80, 90)));
+        painter.line_segment([Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())], Stroke::new(1.5, PLAYHEAD));
 
         // --- Interaction ---
         let hover = resp.hover_pos();

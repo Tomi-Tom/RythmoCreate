@@ -2,13 +2,14 @@
 //! Garantit que l'aperçu et l'export produisent exactement la même image.
 
 use ab_glyph::{Font, FontRef, GlyphId, OutlineCurve};
-use rythmo_core::{Project, Rgba, Seconds, Style};
+use rythmo_core::{BandFont, Project, Rgba, Seconds, Style};
 use tiny_skia::{
     Color, FillRule, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, Point,
     Rect, Shader, SpreadMode, Stroke, Transform,
 };
 
-static FONT_DATA: &[u8] = include_bytes!("../../../assets/fonts/LilitaOne-Regular.ttf");
+static FONT_ROUNDED: &[u8] = include_bytes!("../../../assets/fonts/LilitaOne-Regular.ttf");
+static FONT_STRAIGHT: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf");
 
 /// Largeur de référence pour laquelle `pixels_per_second` est exprimé.
 pub const REFERENCE_WIDTH: f32 = 1920.0;
@@ -18,6 +19,9 @@ const MAX_STRETCH: f32 = 1.8;
 const MIN_STRETCH: f32 = 0.35;
 
 pub struct Renderer {
+    rounded: FontRef<'static>,
+    straight: FontRef<'static>,
+    /// Police utilisée pour le rendu en cours (choisie d'après le style).
     font: FontRef<'static>,
 }
 
@@ -36,6 +40,10 @@ fn paint(c: Rgba) -> Paint<'static> {
     p.set_color(color(c));
     p.anti_alias = true;
     p
+}
+
+fn luminance(c: Rgba) -> f32 {
+    (0.2126 * c.0 as f32 + 0.7152 * c.1 as f32 + 0.0722 * c.2 as f32) / 255.0
 }
 
 fn lighten(c: Rgba, k: f32) -> Rgba {
@@ -107,9 +115,9 @@ impl BandGeometry {
 
 impl Renderer {
     pub fn new() -> Self {
-        Renderer {
-            font: FontRef::try_from_slice(FONT_DATA).expect("police intégrée valide"),
-        }
+        let rounded = FontRef::try_from_slice(FONT_ROUNDED).expect("police intégrée valide");
+        let straight = FontRef::try_from_slice(FONT_STRAIGHT).expect("police intégrée valide");
+        Renderer { rounded: rounded.clone(), straight, font: rounded }
     }
 
     /// Taille de la bande (en pixels) pour une vidéo `w`×`h`. Hauteur paire (requis par les encodeurs).
@@ -120,6 +128,15 @@ impl Renderer {
 
     /// Dessine la bande à l'instant `t` dans `pm` (efface le contenu précédent).
     pub fn render(&self, project: &Project, t: Seconds, pm: &mut Pixmap) {
+        let font = match project.style.font {
+            BandFont::Rounded => self.rounded.clone(),
+            BandFont::Straight => self.straight.clone(),
+        };
+        let r = Renderer { rounded: self.rounded.clone(), straight: self.straight.clone(), font };
+        r.render_with_font(project, t, pm);
+    }
+
+    fn render_with_font(&self, project: &Project, t: Seconds, pm: &mut Pixmap) {
         let style = &project.style;
         let lanes = effective_lanes(project);
         let g = BandGeometry::new(style, lanes, pm.width(), pm.height());
@@ -127,11 +144,13 @@ impl Renderer {
         pm.fill(Color::TRANSPARENT);
 
         self.draw_background(style, lanes, &g, pm);
+        // Couleur des repères (barre, plans) : sombre sur fond clair, blanche sinon.
+        let fg = if luminance(style.background) > 0.6 { Rgba(24, 20, 30, 255) } else { Rgba::WHITE };
         let (vis_a, vis_b) = g.visible(t);
 
         // Plans (cuts)
         if style.show_cuts {
-            let mut p = paint(Rgba(255, 255, 255, 70));
+            let mut p = paint(fg.with_alpha(70));
             p.anti_alias = false;
             for &c in project.cuts.iter().filter(|&&c| c >= vis_a && c <= vis_b) {
                 let x = g.x_of(c, t);
@@ -145,7 +164,7 @@ impl Renderer {
                 pb.line_to(x, s * 1.3);
                 pb.close();
                 if let Some(path) = pb.finish() {
-                    pm.fill_path(&path, &paint(Rgba(255, 255, 255, 160)), FillRule::Winding, Transform::identity(), None);
+                    pm.fill_path(&path, &paint(fg.with_alpha(160)), FillRule::Winding, Transform::identity(), None);
                 }
             }
         }
@@ -185,7 +204,7 @@ impl Renderer {
             // Nom du personnage
             if style.show_names {
                 let size = g.lane_h * 0.19;
-                self.draw_text(pm, &sp.name, x0 + pad * 0.5, lane_y + g.lane_h * 0.21, size, 1.0, 1.0, 0.0, sp.color, None, None);
+                self.draw_text(pm, &sp.name, x0 + pad * 0.5, lane_y + g.lane_h * 0.21, size, 1.0, 1.0, 0.0, sp.color, style.outline, None, None);
             }
 
             // Bips de décompte avant la réplique (si la piste est libre)
@@ -213,7 +232,7 @@ impl Renderer {
             // Mots
             // Taille plafonnée selon la vitesse : à débit normal (~13 lettres/s), les mots gardent
             // des proportions lisibles au lieu d'être écrasés quand la piste est très haute.
-            let size = (pill_h * 0.74).min(g.px_per_sec * 0.2).max(pill_h * 0.3);
+            let size = ((pill_h * 0.74).min(g.px_per_sec * 0.2).max(pill_h * 0.3) * style.text_scale.clamp(0.4, 2.0)).min(pill_h * 0.95);
             let cy = pill_y + pill_h * 0.5;
             for w in &line.words {
                 if w.end < vis_a || w.start > vis_b {
@@ -230,14 +249,16 @@ impl Renderer {
                 } else {
                     1.0
                 };
-                let said_color = lighten(sp.color, 0.25);
+                // Sur fond clair, la couleur du perso est gardée pure (plus lisible).
+                let said_color = if luminance(style.background) > 0.6 { sp.color } else { lighten(sp.color, 0.25) };
                 // Texte blanc (à venir) puis recouvert de la couleur du perso à gauche de la barre.
-                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, Rgba::WHITE, None);
-                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, said_color, Some(&said));
+                let outline = style.outline;
+                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, style.text_color, outline, None);
+                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, said_color, outline, Some(&said));
             }
         }
 
-        self.draw_sync_bar(&g, scale, active_color, pm);
+        self.draw_sync_bar(&g, scale, active_color, fg, pm);
     }
 
     fn draw_background(&self, style: &Style, lanes: u32, g: &BandGeometry, pm: &mut Pixmap) {
@@ -256,7 +277,8 @@ impl Renderer {
             pm.fill_rect(r, &p, Transform::identity(), None);
         }
         // Séparateurs de pistes
-        let p = paint(Rgba(255, 255, 255, 18));
+        let sep = if luminance(bg) > 0.6 { Rgba(0, 0, 0, 22) } else { Rgba(255, 255, 255, 18) };
+        let p = paint(sep);
         for i in 1..lanes {
             let y = g.lane_top + i as f32 * g.lane_h;
             if let Some(r) = Rect::from_xywh(0.0, y - 0.5, g.width, 1.0) {
@@ -265,8 +287,8 @@ impl Renderer {
         }
     }
 
-    fn draw_sync_bar(&self, g: &BandGeometry, scale: f32, active: Option<Rgba>, pm: &mut Pixmap) {
-        let glow = active.unwrap_or(Rgba(255, 255, 255, 255));
+    fn draw_sync_bar(&self, g: &BandGeometry, scale: f32, active: Option<Rgba>, fg: Rgba, pm: &mut Pixmap) {
+        let glow = active.unwrap_or(fg);
         let x = g.sync_x;
         for (w, a) in [(26.0, 22u8), (14.0, 45), (7.0, 90)] {
             let w = w * scale.max(0.5) * if active.is_some() { 1.0 } else { 0.6 };
@@ -276,7 +298,7 @@ impl Renderer {
         }
         let core = 3.0 * scale.max(0.6);
         if let Some(r) = Rect::from_xywh(x - core / 2.0, 0.0, core, g.height) {
-            pm.fill_rect(r, &paint(Rgba::WHITE), Transform::identity(), None);
+            pm.fill_rect(r, &paint(fg), Transform::identity(), None);
         }
         // Flèches haut et bas
         let s = 12.0 * scale.max(0.5);
@@ -287,7 +309,7 @@ impl Renderer {
             pb.line_to(x, y0 + dir * s * 1.2);
             pb.close();
             if let Some(path) = pb.finish() {
-                pm.fill_path(&path, &paint(Rgba::WHITE), FillRule::Winding, Transform::identity(), None);
+                pm.fill_path(&path, &paint(fg), FillRule::Winding, Transform::identity(), None);
             }
         }
     }
@@ -317,7 +339,7 @@ impl Renderer {
 
     /// Dessine `text` étiré pour occuper exactement `[x, x + width]`, centré verticalement sur `cy`.
     #[allow(clippy::too_many_arguments)]
-    fn draw_fitted(&self, pm: &mut Pixmap, text: &str, x: f32, width: f32, cy: f32, size: f32, sy: f32, c: Rgba, mask: Option<&Mask>) {
+    fn draw_fitted(&self, pm: &mut Pixmap, text: &str, x: f32, width: f32, cy: f32, size: f32, sy: f32, c: Rgba, outline: bool, mask: Option<&Mask>) {
         let natural = self.measure(text, size);
         if natural <= 0.0 {
             return;
@@ -334,13 +356,13 @@ impl Renderer {
         let asc = self.font.ascent_unscaled();
         let desc = self.font.descent_unscaled();
         let baseline = cy + (asc + desc) * 0.5 * k * 0.8;
-        self.draw_text(pm, text, x, baseline, size, stretch, sy, spacing, c, Some(cy), mask);
+        self.draw_text(pm, text, x, baseline, size, stretch, sy, spacing, c, outline, Some(cy), mask);
     }
 
     /// Dessine un texte avec contour sombre. `sx`/`sy` étirent les glyphes ; `spacing` ajoute des px entre lettres.
     /// Si `pivot_y` est fourni, l'étirement vertical se fait autour de cette ordonnée.
     #[allow(clippy::too_many_arguments)]
-    fn draw_text(&self, pm: &mut Pixmap, text: &str, x: f32, baseline: f32, size: f32, sx: f32, sy: f32, spacing: f32, c: Rgba, pivot_y: Option<f32>, mask: Option<&Mask>) {
+    fn draw_text(&self, pm: &mut Pixmap, text: &str, x: f32, baseline: f32, size: f32, sx: f32, sy: f32, spacing: f32, c: Rgba, outline: bool, pivot_y: Option<f32>, mask: Option<&Mask>) {
         let k = size / self.font.units_per_em().unwrap_or(1000.0);
         let (glyphs, _) = self.layout(text);
         let pivot = pivot_y.unwrap_or(baseline);
@@ -351,8 +373,10 @@ impl Renderer {
             self.append_glyph(&mut pb, *id, Transform::from_row(k * sx, 0.0, 0.0, -k * sy, gx, base));
         }
         let Some(path) = pb.finish() else { return };
-        let outline = Stroke { width: (size * 0.12).max(1.0), line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
-        pm.stroke_path(&path, &paint(Rgba(10, 8, 20, 230)), &outline, Transform::identity(), mask);
+        if outline {
+            let st = Stroke { width: (size * 0.12).max(1.0), line_join: tiny_skia::LineJoin::Round, ..Stroke::default() };
+            pm.stroke_path(&path, &paint(Rgba(10, 8, 20, 230)), &st, Transform::identity(), mask);
+        }
         pm.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), mask);
     }
 

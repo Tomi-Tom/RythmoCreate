@@ -39,4 +39,4 @@ cargo build --release
 
 ## Licence
 
-Code : MIT. Police Lilita One : SIL Open Font License (voir `assets/fonts`).
+Code : MIT. Polices IBM Plex et Lilita One : SIL Open Font License (voir `assets/fonts`).
