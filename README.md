@@ -14,7 +14,21 @@ Voir [docs/DESIGN.md](docs/DESIGN.md) pour l'architecture et la feuille de route
 - Rust stable récent (`rustup`)
 - `ffmpeg` / `ffprobe` dans le PATH (ou variables `RYTHMO_FFMPEG` / `RYTHMO_FFPROBE`)
 
-## Essai rapide
+## Application
+
+```sh
+cargo run --release -p rythmo-app            # ou : rythmo-app film.mkv / rythmo-app projet.rythmo.json
+```
+
+1. **Fichier → Ouvrir une vidéo**, choisir la piste audio (VF/VO) et la langue.
+2. **Analyser les dialogues** (film entier ou extrait) : transcription + calage mot par mot + plans.
+3. Corriger dans la timeline : glisser un mot pour le déplacer, ses bords pour l'étirer, double-clic pour le texte,
+   `1`-`9` pour attribuer une réplique à un personnage, `N` pour ajouter un mot, `Ctrl+Z` pour annuler.
+4. Régler le style (vitesse, hauteur, barre de synchro, effets) et vérifier avec **Aperçu de l'extrait**
+   (Maj + glisser sur la règle pour choisir l'extrait).
+5. **Exporter** : vidéo incrustée et/ou bande seule transparente, film entier ou extrait.
+
+## Ligne de commande
 
 ```sh
 cargo build --release

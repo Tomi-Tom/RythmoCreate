@@ -76,7 +76,7 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 1. **M1** — core + rendu + CLI : à partir d'un JSON de mots, produire un extrait vidéo avec bande. ✅
 2. **M2** — ASR Whisper + VAD → projet JSON à partir d'un film. ✅
 3. **M3** — alignement forcé CTC (précision mot) + détection des plans. ✅
-4. **M4** — application egui : lecture, timeline éditable, options, aperçu.
+4. **M4** — application egui : lecture, timeline éditable, options, aperçu. ✅ (première version)
 5. **M5** — export complet (2 sorties), locuteurs, séparation voix, packaging Windows/Linux.
 
 ## Long terme

@@ -211,7 +211,9 @@ impl Renderer {
             }
 
             // Mots
-            let size = pill_h * 0.74;
+            // Taille plafonnée selon la vitesse : à débit normal (~13 lettres/s), les mots gardent
+            // des proportions lisibles au lieu d'être écrasés quand la piste est très haute.
+            let size = (pill_h * 0.74).min(g.px_per_sec * 0.2).max(pill_h * 0.3);
             let cy = pill_y + pill_h * 0.5;
             for w in &line.words {
                 if w.end < vis_a || w.start > vis_b {
