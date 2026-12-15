@@ -135,13 +135,15 @@ impl Aligner {
     }
 
     /// Recale tous les mots du projet. `pcm` commence à `offset` secondes dans le film.
-    pub fn align_project(&mut self, project: &mut Project, pcm: &[f32], offset: f64, mut progress: impl FnMut(usize, usize)) -> Result<AlignStats> {
+    pub fn align_project(&mut self, project: &mut Project, pcm: &[f32], offset: f64, mut progress: impl FnMut(usize, usize) -> bool) -> Result<AlignStats> {
         let sr = SAMPLE_RATE as f64;
         let audio_end = offset + pcm.len() as f64 / sr;
         let mut stats = AlignStats::default();
         let count = project.lines.len();
         for li in 0..count {
-            progress(li, count);
+            if !progress(li, count) {
+                bail!("annulé");
+            }
             let (start, end) = (project.lines[li].start(), project.lines[li].end());
             // Fenêtre : marge, sans empiéter sur les répliques voisines.
             let prev_end = if li > 0 { project.lines[li - 1].end() } else { f64::NEG_INFINITY };

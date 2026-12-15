@@ -109,15 +109,18 @@ struct RawWord {
 }
 
 /// Transcrit `pcm` (mono 16 kHz) et renvoie un projet (un seul locuteur « Voix 1 » pour l'instant).
-pub fn transcribe(pcm: &[f32], opts: &TranscribeOptions, mut progress: impl FnMut(Progress)) -> Result<Project> {
+/// `progress` renvoie `false` pour annuler.
+pub fn transcribe(pcm: &[f32], opts: &TranscribeOptions, mut progress: impl FnMut(Progress) -> bool) -> Result<Project> {
     let model_path = models::ensure(opts.model.file_name(), &opts.model.url(), |done, total| {
-        progress(Progress::Download { file: opts.model.file_name().into(), done, total })
+        progress(Progress::Download { file: opts.model.file_name().into(), done, total });
     })?;
     let vad_path = models::ensure(models::VAD_FILE, models::VAD_URL, |done, total| {
-        progress(Progress::Download { file: models::VAD_FILE.into(), done, total })
+        progress(Progress::Download { file: models::VAD_FILE.into(), done, total });
     })?;
 
-    progress(Progress::Vad);
+    if !progress(Progress::Vad) {
+        anyhow::bail!("annulé");
+    }
     let chunks = speech_chunks(vad_path.to_str().unwrap(), pcm, opts.threads)?;
 
     let mut cp = WhisperContextParameters::default();
@@ -133,7 +136,9 @@ pub fn transcribe(pcm: &[f32], opts: &TranscribeOptions, mut progress: impl FnMu
     let sr = SAMPLE_RATE as f64;
 
     for (ci, chunk) in chunks.iter().enumerate() {
-        progress(Progress::Chunk { index: ci, count: chunks.len() });
+        if !progress(Progress::Chunk { index: ci, count: chunks.len() }) {
+            anyhow::bail!("annulé");
+        }
         let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
         params.set_n_threads(opts.threads as i32);
         params.set_language(opts.language.as_deref());

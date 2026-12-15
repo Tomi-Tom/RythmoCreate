@@ -64,8 +64,8 @@ fn video_codec_args(enc: Encoder) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
-/// Exporte. `progress(frames_faits, total)` est appelé régulièrement.
-pub fn export(project: &Project, opts: &ExportOptions, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+/// Exporte. `progress(frames_faits, total)` est appelé régulièrement ; renvoyer `false` annule.
+pub fn export(project: &Project, opts: &ExportOptions, mut progress: impl FnMut(u64, u64) -> bool) -> Result<()> {
     if opts.burned.is_none() && opts.band_only.is_none() {
         bail!("aucune sortie demandée");
     }
@@ -143,7 +143,9 @@ pub fn export(project: &Project, opts: &ExportOptions, mut progress: impl FnMut(
                 stdin.write_all(f).context("écriture vers ffmpeg")?;
             }
             i += n;
-            progress(i, total);
+            if !progress(i, total) {
+                bail!("annulé");
+            }
         }
         Ok(())
     })();

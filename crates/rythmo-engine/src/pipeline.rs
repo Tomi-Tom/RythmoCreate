@@ -1,0 +1,122 @@
+//! Chaîne d'analyse complète : audio → transcription → alignement → plans.
+//! Utilisée par la CLI et par l'application.
+
+use crate::align::{model_for, Aligner};
+use crate::audio;
+use crate::media::detect_cuts;
+use crate::models::WhisperModel;
+use crate::transcribe::{transcribe, Progress, TranscribeOptions};
+use anyhow::{bail, Result};
+use rythmo_core::Project;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct AnalyzeOptions {
+    pub media: PathBuf,
+    pub audio_track: usize,
+    /// Code langue ou `None` (auto).
+    pub language: Option<String>,
+    pub model: WhisperModel,
+    pub start: f64,
+    pub duration: Option<f64>,
+    pub use_gpu: bool,
+    pub align: bool,
+    pub cuts: bool,
+}
+
+impl Default for AnalyzeOptions {
+    fn default() -> Self {
+        AnalyzeOptions {
+            media: PathBuf::new(),
+            audio_track: 0,
+            language: Some("fr".into()),
+            model: WhisperModel::LargeV3Turbo,
+            start: 0.0,
+            duration: None,
+            use_gpu: true,
+            align: true,
+            cuts: true,
+        }
+    }
+}
+
+/// Étape en cours, avec avancée dans [0, 1] quand elle est connue.
+#[derive(Debug, Clone)]
+pub enum Stage {
+    ExtractAudio,
+    Download { file: String, fraction: f32 },
+    DetectSpeech,
+    Transcribe { fraction: f32 },
+    Align { fraction: f32 },
+    Cuts,
+}
+
+impl Stage {
+    pub fn label(&self) -> String {
+        match self {
+            Stage::ExtractAudio => "Extraction de l'audio…".into(),
+            Stage::Download { file, fraction } => format!("Téléchargement du modèle {file} ({:.0} %)", fraction * 100.0),
+            Stage::DetectSpeech => "Détection de la parole…".into(),
+            Stage::Transcribe { fraction } => format!("Transcription ({:.0} %)", fraction * 100.0),
+            Stage::Align { fraction } => format!("Calage mot par mot ({:.0} %)", fraction * 100.0),
+            Stage::Cuts => "Détection des changements de plan…".into(),
+        }
+    }
+    pub fn fraction(&self) -> Option<f32> {
+        match self {
+            Stage::Download { fraction, .. } | Stage::Transcribe { fraction } | Stage::Align { fraction } => Some(*fraction),
+            _ => None,
+        }
+    }
+}
+
+/// Analyse un média. `progress` renvoie `false` pour annuler.
+pub fn analyze(opts: &AnalyzeOptions, mut progress: impl FnMut(Stage) -> bool) -> Result<Project> {
+    let mut cancelled = false;
+    let mut report = |s: Stage| {
+        if !progress(s) {
+            cancelled = true;
+        }
+        !cancelled
+    };
+    if !report(Stage::ExtractAudio) {
+        bail!("annulé");
+    }
+    let pcm = audio::extract_pcm(&opts.media, opts.audio_track, opts.start, opts.duration)?;
+    let topts = TranscribeOptions {
+        model: opts.model,
+        language: opts.language.clone(),
+        offset: opts.start,
+        use_gpu: opts.use_gpu,
+        ..Default::default()
+    };
+    let mut project = transcribe(&pcm, &topts, |ev| match ev {
+        Progress::Download { file, done, total } => report(Stage::Download { file, fraction: frac(done, total) }),
+        Progress::Vad => report(Stage::DetectSpeech),
+        Progress::Chunk { index, count } => report(Stage::Transcribe { fraction: index as f32 / count.max(1) as f32 }),
+    })?;
+    project.media = opts.media.to_string_lossy().into();
+
+    if opts.align && model_for(&project.language).is_some() {
+        let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+        let mut aligner = Aligner::load(&project.language, threads, opts.use_gpu, |file, done, total| {
+            report(Stage::Download { file: file.into(), fraction: frac(done, total) });
+        })?;
+        aligner.align_project(&mut project, &pcm, opts.start, |i, n| report(Stage::Align { fraction: i as f32 / n.max(1) as f32 }))?;
+    }
+    if opts.cuts {
+        if !report(Stage::Cuts) {
+            bail!("annulé");
+        }
+        project.cuts = detect_cuts(&opts.media, opts.start, opts.duration, 10.0)?;
+    }
+    Ok(project)
+}
+
+fn frac(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        done as f32 / total as f32
+    }
+}
