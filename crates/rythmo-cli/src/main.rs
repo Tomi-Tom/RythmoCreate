@@ -31,6 +31,27 @@ enum Cmd {
         #[arg(long, default_value_t = 1080)]
         video_height: u32,
     },
+    /// Transcrit les dialogues d'un film et crée le projet (mots horodatés).
+    Transcribe {
+        media: PathBuf,
+        #[arg(short, long, default_value = "projet.rythmo.json")]
+        out: PathBuf,
+        /// Langue (fr, en…) ou « auto ».
+        #[arg(short, long, default_value = "fr")]
+        lang: String,
+        /// base | small | medium | large-v3-turbo
+        #[arg(short, long, default_value = "large-v3-turbo")]
+        model: String,
+        #[arg(long, default_value_t = 0)]
+        audio_track: usize,
+        #[arg(long, default_value_t = 0.0)]
+        start: f64,
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Désactive le GPU.
+        #[arg(long)]
+        cpu: bool,
+    },
     /// Exporte la vidéo incrustée et/ou la bande seule.
     Export {
         project: PathBuf,
@@ -89,6 +110,32 @@ fn main() -> Result<()> {
             Renderer::new().render(&p, time, &mut pm);
             pm.save_png(&out)?;
             println!("{}", out.display());
+        }
+        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu } => {
+            use rythmo_engine::{audio, models::WhisperModel, transcribe, Progress, TranscribeOptions};
+            let t0 = std::time::Instant::now();
+            let pcm = audio::extract_pcm(&media, audio_track, start, duration)?;
+            eprintln!("Audio : {:.1} s extraites", pcm.len() as f64 / audio::SAMPLE_RATE as f64);
+            let opts = TranscribeOptions {
+                model: WhisperModel::parse(&model)?,
+                language: (lang != "auto").then_some(lang),
+                offset: start,
+                use_gpu: !cpu,
+                ..Default::default()
+            };
+            let mut p = transcribe(&pcm, &opts, |ev| match ev {
+                Progress::Download { file, done, total } => {
+                    if total > 0 && (done == total || done % (8 << 20) < 65536) {
+                        eprint!("\rTéléchargement {file} : {:.0} %", done as f64 * 100.0 / total as f64);
+                    }
+                }
+                Progress::Vad => eprintln!("\nDétection de la parole…"),
+                Progress::Chunk { index, count } => eprint!("\rTranscription bloc {}/{count}", index + 1),
+            })?;
+            p.media = media.to_string_lossy().into();
+            p.save(&out)?;
+            let words: usize = p.lines.iter().map(|l| l.words.len()).sum();
+            eprintln!("\n{} répliques, {words} mots en {:.1}s → {}", p.lines.len(), t0.elapsed().as_secs_f32(), out.display());
         }
         Cmd::Export { project, video, burned, band, start, duration, speed, audio_track, encoder } => {
             let mut p = Project::load(&project)?;

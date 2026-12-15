@@ -59,6 +59,12 @@ fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// Nombre de pistes réellement utilisées (≤ `style.lanes`).
+pub fn effective_lanes(project: &Project) -> u32 {
+    let max = project.style.lanes.max(1);
+    project.speakers.iter().map(|s| s.lane.min(max - 1) + 1).max().unwrap_or(1)
+}
+
 /// Géométrie calculée pour une taille de bande donnée.
 pub struct BandGeometry {
     pub width: f32,
@@ -70,12 +76,12 @@ pub struct BandGeometry {
 }
 
 impl BandGeometry {
-    pub fn new(style: &Style, width: u32, height: u32) -> Self {
+    pub fn new(style: &Style, lanes: u32, width: u32, height: u32) -> Self {
         let width = width as f32;
         let height = height as f32;
         let scale = width / REFERENCE_WIDTH;
         let margin = height * 0.06;
-        let lanes = style.lanes.max(1) as f32;
+        let lanes = lanes.max(1) as f32;
         BandGeometry {
             width,
             height,
@@ -115,11 +121,12 @@ impl Renderer {
     /// Dessine la bande à l'instant `t` dans `pm` (efface le contenu précédent).
     pub fn render(&self, project: &Project, t: Seconds, pm: &mut Pixmap) {
         let style = &project.style;
-        let g = BandGeometry::new(style, pm.width(), pm.height());
+        let lanes = effective_lanes(project);
+        let g = BandGeometry::new(style, lanes, pm.width(), pm.height());
         let scale = g.width / REFERENCE_WIDTH;
         pm.fill(Color::TRANSPARENT);
 
-        self.draw_background(style, &g, pm);
+        self.draw_background(style, lanes, &g, pm);
         let (vis_a, vis_b) = g.visible(t);
 
         // Plans (cuts)
@@ -155,7 +162,7 @@ impl Renderer {
                 continue;
             }
             let Some(sp) = project.speaker(line.speaker) else { continue };
-            let lane = sp.lane.min(style.lanes.max(1) - 1) as f32;
+            let lane = sp.lane.min(lanes - 1) as f32;
             let lane_y = g.lane_top + lane * g.lane_h;
             let pill_y = lane_y + g.lane_h * 0.24;
             let pill_h = g.lane_h * 0.70;
@@ -210,8 +217,10 @@ impl Renderer {
                 if w.end < vis_a || w.start > vis_b {
                     continue;
                 }
-                let wx0 = g.x_of(w.start, t);
-                let width = (w.duration() as f32 * g.px_per_sec).max(1.0);
+                // Petit espace visuel entre mots consécutifs.
+                let gap = (6.0 * scale).min(w.duration() as f32 * g.px_per_sec * 0.3);
+                let wx0 = g.x_of(w.start, t) + gap / 2.0;
+                let width = (w.duration() as f32 * g.px_per_sec - gap).max(1.0);
                 let active = t >= w.start && t < w.end;
                 let sy = if active && style.pulse {
                     let p = ((t - w.start) / w.duration().max(1e-3)) as f32;
@@ -229,7 +238,7 @@ impl Renderer {
         self.draw_sync_bar(&g, scale, active_color, pm);
     }
 
-    fn draw_background(&self, style: &Style, g: &BandGeometry, pm: &mut Pixmap) {
+    fn draw_background(&self, style: &Style, lanes: u32, g: &BandGeometry, pm: &mut Pixmap) {
         let bg = style.background;
         let top = lighten(bg, 0.12);
         let shader = LinearGradient::new(
@@ -246,7 +255,7 @@ impl Renderer {
         }
         // Séparateurs de pistes
         let p = paint(Rgba(255, 255, 255, 18));
-        for i in 1..style.lanes.max(1) {
+        for i in 1..lanes {
             let y = g.lane_top + i as f32 * g.lane_h;
             if let Some(r) = Rect::from_xywh(0.0, y - 0.5, g.width, 1.0) {
                 pm.fill_rect(r, &p, Transform::identity(), None);
@@ -415,7 +424,7 @@ mod tests {
     #[test]
     fn word_at_sync_bar_when_spoken() {
         let p = demo();
-        let g = BandGeometry::new(&p.style, 1920, 300);
+        let g = BandGeometry::new(&p.style, 2, 1920, 300);
         assert!((g.x_of(1.0, 1.0) - g.sync_x).abs() < 1e-4);
     }
 

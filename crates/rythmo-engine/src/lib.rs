@@ -1,7 +1,11 @@
-//! Moteur : accès média (ffmpeg), export, et (à venir) transcription / alignement.
+//! Moteur : accès média (ffmpeg), transcription, export.
 
+pub mod audio;
 pub mod export;
 pub mod media;
+pub mod models;
+pub mod transcribe;
 
 pub use export::{export, Encoder, ExportOptions};
 pub use media::{probe, MediaInfo};
+pub use transcribe::{transcribe, Progress, TranscribeOptions};

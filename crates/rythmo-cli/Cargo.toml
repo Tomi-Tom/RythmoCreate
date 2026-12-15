@@ -14,3 +14,7 @@ tiny-skia.workspace = true
 [[bin]]
 name = "rythmo"
 path = "src/main.rs"
+
+[features]
+cuda = ["rythmo-engine/cuda"]
+vulkan = ["rythmo-engine/vulkan"]

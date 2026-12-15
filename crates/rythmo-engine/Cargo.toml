@@ -11,3 +11,13 @@ serde.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
 tiny-skia.workspace = true
+whisper-rs = "0.16"
+ureq = "2"
+dirs = "6"
+
+[features]
+default = []
+# Accélération GPU NVIDIA (nécessite le CUDA Toolkit ≥ 12.8 pour les RTX 50xx).
+cuda = ["whisper-rs/cuda"]
+# Accélération GPU multi-vendeur (AMD/Intel/NVIDIA) via Vulkan.
+vulkan = ["whisper-rs/vulkan"]
