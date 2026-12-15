@@ -73,8 +73,25 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 
 ## Jalons
 
-1. **M1** — core + rendu + CLI : à partir d'un JSON de mots, produire un extrait vidéo avec bande. ✅ visé d'abord
-2. **M2** — ASR Whisper + VAD → projet JSON à partir d'un film.
-3. **M3** — alignement forcé CTC (précision mot) + détection des plans.
+1. **M1** — core + rendu + CLI : à partir d'un JSON de mots, produire un extrait vidéo avec bande. ✅
+2. **M2** — ASR Whisper + VAD → projet JSON à partir d'un film. ✅
+3. **M3** — alignement forcé CTC (précision mot) + détection des plans. ✅
 4. **M4** — application egui : lecture, timeline éditable, options, aperçu.
 5. **M5** — export complet (2 sorties), locuteurs, séparation voix, packaging Windows/Linux.
+
+## Long terme
+
+- **N'importe quelle source** : tout fichier lisible par ffmpeg, et coller une URL (YouTube, etc.) →
+  téléchargement via `yt-dlp` (outil libre, optionnel, appelé en sous-processus) → rythmo automatique.
+  L'utilisateur reste responsable du respect des droits / conditions du site.
+- Traduction/adaptation assistée VO → VF (modèle local), en gardant le calage sur les lèvres.
+- Plus de langues d'alignement (modèles wav2vec2 par langue).
+
+## Modèles utilisés
+
+| rôle            | modèle                                             | licence    |
+|-----------------|----------------------------------------------------|------------|
+| ASR             | Whisper (ggml, whisper.cpp) — base → large-v3-turbo | MIT        |
+| VAD             | Silero VAD v5.1.2 (ggml)                           | MIT        |
+| Alignement FR   | jonatasgrosman/wav2vec2-large-xlsr-53-french (ONNX int8) | Apache-2.0 |
+| Alignement EN   | facebook/wav2vec2-base-960h (ONNX int8)            | Apache-2.0 |

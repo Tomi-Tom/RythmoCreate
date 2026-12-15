@@ -1,5 +1,6 @@
 //! Moteur : accès média (ffmpeg), transcription, export.
 
+pub mod align;
 pub mod audio;
 pub mod export;
 pub mod media;

@@ -14,10 +14,13 @@ tiny-skia.workspace = true
 whisper-rs = "0.16"
 ureq = "2"
 dirs = "6"
+ort = "=2.0.0-rc.15"
+ndarray = "0.17.2"
+unicode-normalization = "0.1.26"
 
 [features]
 default = []
 # Accélération GPU NVIDIA (nécessite le CUDA Toolkit ≥ 12.8 pour les RTX 50xx).
-cuda = ["whisper-rs/cuda"]
+cuda = ["whisper-rs/cuda", "ort/cuda"]
 # Accélération GPU multi-vendeur (AMD/Intel/NVIDIA) via Vulkan.
 vulkan = ["whisper-rs/vulkan"]

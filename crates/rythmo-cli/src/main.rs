@@ -51,6 +51,12 @@ enum Cmd {
         /// Désactive le GPU.
         #[arg(long)]
         cpu: bool,
+        /// Ne pas affiner le timing par alignement forcé.
+        #[arg(long)]
+        no_align: bool,
+        /// Ne pas détecter les changements de plan.
+        #[arg(long)]
+        no_cuts: bool,
     },
     /// Exporte la vidéo incrustée et/ou la bande seule.
     Export {
@@ -97,6 +103,24 @@ fn demo_project() -> Project {
     p
 }
 
+fn align_project(p: &mut Project, pcm: &[f32], offset: f64, gpu: bool) -> Result<()> {
+    use rythmo_engine::align::{model_for, Aligner};
+    if model_for(&p.language).is_none() {
+        eprintln!("\n(pas de modèle d'alignement pour « {} », timing Whisper conservé)", p.language);
+        return Ok(());
+    }
+    eprintln!("\nAlignement forcé…");
+    let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+    let mut al = Aligner::load(&p.language, threads, gpu, |file, done, total| {
+        if total > 0 && (done == total || done % (8 << 20) < 65536) {
+            eprint!("\rTéléchargement {file} : {:.0} %", done as f64 * 100.0 / total as f64);
+        }
+    })?;
+    let stats = al.align_project(p, pcm, offset, |i, n| eprint!("\rAlignement réplique {i}/{n}"))?;
+    eprintln!("\n{} mots recalés, {} répliques ignorées", stats.aligned, stats.skipped);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Demo { out } => {
@@ -111,7 +135,7 @@ fn main() -> Result<()> {
             pm.save_png(&out)?;
             println!("{}", out.display());
         }
-        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu } => {
+        Cmd::Transcribe { media, out, lang, model, audio_track, start, duration, cpu, no_align, no_cuts } => {
             use rythmo_engine::{audio, models::WhisperModel, transcribe, Progress, TranscribeOptions};
             let t0 = std::time::Instant::now();
             let pcm = audio::extract_pcm(&media, audio_track, start, duration)?;
@@ -133,6 +157,14 @@ fn main() -> Result<()> {
                 Progress::Chunk { index, count } => eprint!("\rTranscription bloc {}/{count}", index + 1),
             })?;
             p.media = media.to_string_lossy().into();
+            if !no_align {
+                align_project(&mut p, &pcm, start, !cpu)?;
+            }
+            if !no_cuts {
+                eprintln!("Détection des plans…");
+                p.cuts = rythmo_engine::media::detect_cuts(&media, start, duration, 10.0)?;
+                eprintln!("{} changements de plan", p.cuts.len());
+            }
             p.save(&out)?;
             let words: usize = p.lines.iter().map(|l| l.words.len()).sum();
             eprintln!("\n{} répliques, {words} mots en {:.1}s → {}", p.lines.len(), t0.elapsed().as_secs_f32(), out.display());
