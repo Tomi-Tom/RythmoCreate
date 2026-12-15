@@ -43,7 +43,16 @@ pub fn download(url: &str, dest: &Path, task: &mut Task) -> Result<PathBuf> {
     }
     std::fs::create_dir_all(dest)?;
     task.step("Téléchargement de la vidéo…", Some(0.0))?;
-    let mut child = Command::new(ytdlp_bin())
+    let mut cmd = Command::new(ytdlp_bin());
+    // Comportement verrouillé : aucun fichier de configuration ni greffon de l'utilisateur (qui
+    // pourraient ajouter --exec), aucun composant distant, aucun cookie de navigateur, et le ffmpeg
+    // vérifié fourni avec RythmoCreate pour l'assemblage.
+    cmd.args(["--ignore-config", "--no-plugin-dirs", "--no-remote-components", "--no-cookies-from-browser", "--no-exec"]);
+    let ffmpeg = super::ffmpeg_bin();
+    if Path::new(&ffmpeg).is_absolute() {
+        cmd.args(["--ffmpeg-location", &ffmpeg]);
+    }
+    let mut child = cmd
         .args(["--newline", "--no-playlist", "-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mkv", "-o", "%(title).80s [%(id)s].%(ext)s", "--print", "after_move:filepath", "-P"])
         .arg(dest)
         .arg(url.trim())

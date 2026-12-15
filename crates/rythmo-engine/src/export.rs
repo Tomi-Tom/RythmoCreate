@@ -1,7 +1,7 @@
 //! Export : rend les images de la bande et les envoie à ffmpeg.
 //! Une seule passe produit la vidéo incrustée et/ou la bande seule (ProRes 4444 avec alpha).
 
-use crate::media::{ffmpeg_bin, probe};
+use crate::media::{ffmpeg_bin, probe, SAFE_INPUT};
 use crate::task::Task;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -85,12 +85,12 @@ pub fn export(project: &Project, opts: &ExportOptions, task: &mut Task) -> Resul
     cmd.args(["-y", "-v", "error", "-stats"]);
     let band_input;
     if opts.burned.is_some() {
-        cmd.args(["-ss", &opts.start.to_string(), "-t", &duration.to_string(), "-i"]).arg(&opts.video);
+        cmd.args(["-ss", &opts.start.to_string(), "-t", &duration.to_string()]).args(SAFE_INPUT).arg("-i").arg(&opts.video);
         band_input = 1;
     } else {
         band_input = 0;
     }
-    cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{bw}x{bh}"), "-r", &rate, "-i", "pipe:0"]);
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{bw}x{bh}"), "-r", &rate]).args(SAFE_INPUT).args(["-i", "pipe:0"]);
 
     let mut fc = Vec::new();
     let (burn_band, only_band) = match (&opts.burned, &opts.band_only) {

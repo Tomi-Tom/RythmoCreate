@@ -49,7 +49,7 @@ impl AudioSource {
         if let Some(d) = self.duration {
             cmd.args(["-t", &format!("{d:.3}")]);
         }
-        cmd.arg("-i").arg(&self.media);
+        cmd.args(super::SAFE_INPUT).arg("-i").arg(&self.media);
         cmd.args(["-map", &format!("0:a:{}", self.track), "-ac", &channels.to_string(), "-ar", &rate.to_string(), "-f", "f32le", "pipe:1"]);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd

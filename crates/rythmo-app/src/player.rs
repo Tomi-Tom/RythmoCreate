@@ -1,6 +1,6 @@
 //! Lecteur : vidéo décodée par ffmpeg (thread), audio via rodio, horloge pilotée par l'audio.
 
-use rythmo_engine::media::{ffmpeg_bin, probe, MediaInfo};
+use rythmo_engine::media::{ffmpeg_bin, probe, MediaInfo, SAFE_INPUT};
 use std::io::Read;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,9 @@ struct VideoStream {
 impl VideoStream {
     fn spawn(path: &Path, start: f64, w: u32, h: u32, fps: f64) -> Option<VideoStream> {
         let mut child = Command::new(ffmpeg_bin())
-            .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.3}"), "-i"])
+            .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.3}")])
+            .args(SAFE_INPUT)
+            .arg("-i")
             .arg(path)
             .args(["-an", "-sn", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
             .stdout(Stdio::piped())
@@ -130,7 +132,9 @@ impl Drop for AudioStream {
 
 fn spawn_audio(mixer: &rodio::mixer::Mixer, path: &Path, track: usize, start: f64, volume: f32) -> Option<AudioStream> {
     let mut child = Command::new(ffmpeg_bin())
-        .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.3}"), "-i"])
+        .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.3}")])
+            .args(SAFE_INPUT)
+            .arg("-i")
         .arg(path)
         .args(["-map", &format!("0:a:{track}"), "-ac", &AUDIO_CHANNELS.to_string(), "-ar", &AUDIO_RATE.to_string(), "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())

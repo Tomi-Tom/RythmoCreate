@@ -13,6 +13,11 @@ use std::path::Path;
 use std::process::Command;
 
 /// Nom des binaires ffmpeg (surchargeable par variables d'environnement, utile pour une version embarquée).
+/// Options à placer avant chaque `-i` d'un média : seuls les fichiers locaux et les tubes sont
+/// lisibles. Un fichier piégé (playlist déguisée, flux référencé…) ne peut donc pas faire
+/// contacter un serveur par ffmpeg.
+pub const SAFE_INPUT: [&str; 2] = ["-protocol_whitelist", "file,pipe"];
+
 pub fn ffmpeg_bin() -> String {
     tool("RYTHMO_FFMPEG", "ffmpeg")
 }
@@ -84,6 +89,7 @@ struct ProbeFormat {
 
 pub fn probe(path: &Path) -> Result<MediaInfo> {
     let out = Command::new(ffprobe_bin())
+        .args(SAFE_INPUT)
         .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate:stream_tags=language,title:format=duration", "-of", "json"])
         .arg(path)
         .output()

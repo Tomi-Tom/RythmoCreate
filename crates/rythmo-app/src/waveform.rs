@@ -1,6 +1,6 @@
 //! Forme d'onde de la piste audio, calculée en arrière-plan pour la timeline.
 
-use rythmo_engine::media::ffmpeg_bin;
+use rythmo_engine::media::{ffmpeg_bin, SAFE_INPUT};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -14,7 +14,9 @@ pub fn spawn(path: PathBuf, track: usize) -> Arc<Mutex<Vec<u8>>> {
     let out = peaks.clone();
     std::thread::spawn(move || {
         let Ok(mut child) = Command::new(ffmpeg_bin())
-            .args(["-v", "error", "-nostdin", "-i"])
+            .args(["-v", "error", "-nostdin"])
+            .args(SAFE_INPUT)
+            .arg("-i")
             .arg(&path)
             .args(["-map", &format!("0:a:{track}"), "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
             .stdout(Stdio::piped())

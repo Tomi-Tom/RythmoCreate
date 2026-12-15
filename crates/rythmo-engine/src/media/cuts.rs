@@ -17,7 +17,7 @@ pub fn detect_cuts(path: &Path, start: f64, duration: Option<f64>, threshold: f3
         cmd.args(["-t", &d.to_string()]);
     }
     // Image réduite : bien plus rapide, et suffisant pour repérer un changement de plan.
-    cmd.arg("-i").arg(path).args(["-an", "-sn", "-vf", &format!("scale=256:-2,scdet=threshold={threshold}"), "-f", "null", "-"]);
+    cmd.args(super::SAFE_INPUT).arg("-i").arg(path).args(["-an", "-sn", "-vf", &format!("scale=256:-2,scdet=threshold={threshold}"), "-f", "null", "-"]);
     let out = cmd.output().context("impossible de lancer ffmpeg")?;
     let log = String::from_utf8_lossy(&out.stderr);
     let mut cuts: Vec<f64> = log
