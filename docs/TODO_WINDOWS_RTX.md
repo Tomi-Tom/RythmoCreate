@@ -21,6 +21,9 @@ cocher au fur et à mesure, puis commit + push.
 
 ## 2. Compilation et tests
 
+> La CI GitHub (`.github/workflows/ci.yml`) compile et teste déjà le projet sous **Windows (CPU)** à chaque
+> envoi : la base MSVC est validée. Reste à vérifier sur la machine : CUDA, le GPU et l'interface.
+
 - [ ] `cargo build --release` (CPU d'abord, pour isoler les problèmes MSVC/clang).
 - [ ] `cargo test` → tout doit passer (dont la détection de plans, qui utilise ffmpeg).
 - [ ] `cargo build --release --features cuda` (whisper.cpp CUDA + onnxruntime GPU).
