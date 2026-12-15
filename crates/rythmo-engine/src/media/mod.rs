@@ -98,10 +98,13 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         bail!("ffprobe a échoué : {}", String::from_utf8_lossy(&out.stderr));
     }
     let p: Probe = serde_json::from_slice(&out.stdout)?;
-    let v = p.streams.iter().find(|s| s.codec_type == "video").context("aucune piste vidéo")?;
+    // Les fichiers audio seuls sont acceptés (dimensions nulles) ; il faut au moins une piste.
+    let v = p.streams.iter().find(|s| s.codec_type == "video");
+    if v.is_none() && !p.streams.iter().any(|s| s.codec_type == "audio") {
+        bail!("ni piste vidéo ni piste audio dans ce fichier");
+    }
     let (num, den) = v
-        .r_frame_rate
-        .as_deref()
+        .and_then(|v| v.r_frame_rate.as_deref())
         .and_then(|r| r.split_once('/'))
         .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
         .unwrap_or((25, 1));
@@ -118,8 +121,8 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         })
         .collect();
     Ok(MediaInfo {
-        width: v.width.unwrap_or(1920),
-        height: v.height.unwrap_or(1080),
+        width: v.and_then(|v| v.width).unwrap_or(0),
+        height: v.and_then(|v| v.height).unwrap_or(0),
         fps_num: num,
         fps_den: den,
         duration: p.format.duration.and_then(|d| d.parse().ok()).unwrap_or(0.0),

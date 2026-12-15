@@ -112,6 +112,22 @@ enum Cmd {
         #[arg(long)]
         names: bool,
     },
+    /// Produit une piste sans voix (musique + bruitages) et/ou les voix seules (FLAC).
+    Stems {
+        media: PathBuf,
+        /// Sortie sans voix (.flac).
+        #[arg(long)]
+        without_voices: Option<PathBuf>,
+        /// Sortie voix seules (.flac).
+        #[arg(long)]
+        voices: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.0)]
+        start: f64,
+        #[arg(long)]
+        duration: Option<f64>,
+        #[command(flatten)]
+        compute: Compute,
+    },
     /// Liste, télécharge ou supprime les modèles.
     Models {
         /// Télécharge un modèle (identifiant) ou « all ».
@@ -162,6 +178,12 @@ enum Cmd {
         /// auto | nvenc | x264
         #[arg(long, default_value = "auto")]
         encoder: String,
+        /// Cadence de sortie (images/s) ; 0 = celle de la source.
+        #[arg(long, default_value_t = 60.0)]
+        fps: f64,
+        /// Piste audio de remplacement (ex. sortie de `stems --without-voices`).
+        #[arg(long)]
+        audio: Option<PathBuf>,
     },
 }
 
@@ -302,7 +324,21 @@ fn main() -> Result<()> {
             pm.save_png(&out)?;
             println!("{}", out.display());
         }
-        Cmd::Export { project, video, burned, band, start, duration, speed, audio_track, encoder } => {
+        Cmd::Stems { media, without_voices, voices, start, duration, compute } => {
+            use rythmo_engine::{write_stem, AudioSource, Stem};
+            if without_voices.is_none() && voices.is_none() {
+                bail!("indiquez --without-voices et/ou --voices");
+            }
+            let source = AudioSource::new(&media, compute.audio_track).range(start, duration);
+            let mut task = terminal_task();
+            for (stem, out) in [(Stem::WithoutVoices, without_voices), (Stem::VoicesOnly, voices)] {
+                if let Some(out) = out {
+                    write_stem(&source, stem, &out, !compute.cpu, &mut task)?;
+                    done(format!("{} → {}", if stem == Stem::WithoutVoices { "Sans voix" } else { "Voix seules" }, out.display()));
+                }
+            }
+        }
+        Cmd::Export { project, video, burned, band, start, duration, speed, audio_track, encoder, fps, audio } => {
             let mut p = Project::load(&project)?;
             if let Some(s) = speed {
                 p.style.pixels_per_second = s;
@@ -316,7 +352,7 @@ fn main() -> Result<()> {
                 "x264" => Encoder::X264,
                 _ => Encoder::Auto,
             };
-            let opts = ExportOptions { video, burned, band_only: band, start, duration, audio_track, encoder };
+            let opts = ExportOptions { video, burned, band_only: band, start, duration, audio_track, audio_override: audio, fps: (fps > 0.0).then_some(fps), encoder };
             export(&p, &opts, &mut terminal_task())?;
             done(format!("Export terminé en {:.1} s", t0.elapsed().as_secs_f32()));
         }

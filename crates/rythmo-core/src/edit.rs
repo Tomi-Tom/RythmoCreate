@@ -119,6 +119,51 @@ pub fn set_line_text(p: &mut Project, line: usize, text: &str) -> bool {
     }
 }
 
+/// Indices des répliques contenant `find` (insensible à la casse si `ignore_case`).
+pub fn find_lines(p: &Project, find: &str, ignore_case: bool) -> Vec<usize> {
+    if find.is_empty() {
+        return Vec::new();
+    }
+    let needle = if ignore_case { find.to_lowercase() } else { find.to_string() };
+    (0..p.lines.len())
+        .filter(|&i| {
+            let t = p.lines[i].text();
+            if ignore_case { t.to_lowercase().contains(&needle) } else { t.contains(&needle) }
+        })
+        .collect()
+}
+
+/// Remplace `find` par `replace` dans toutes les répliques. Renvoie le nombre de répliques modifiées.
+/// Le timing des mots est conservé quand leur nombre ne change pas.
+pub fn replace_all(p: &mut Project, find: &str, replace: &str, ignore_case: bool) -> usize {
+    let lines = find_lines(p, find, ignore_case);
+    for &i in &lines {
+        let text = p.lines[i].text();
+        let new = if ignore_case { replace_ci(&text, find, replace) } else { text.replace(find, replace) };
+        set_line_text(p, i, &new);
+    }
+    lines.len()
+}
+
+/// Remplacement insensible à la casse (préserve le reste du texte tel quel).
+fn replace_ci(text: &str, find: &str, replace: &str) -> String {
+    let lower = text.to_lowercase();
+    let needle = find.to_lowercase();
+    // Correspondance d'indices sûre seulement si la mise en minuscules garde les longueurs.
+    if lower.len() != text.len() {
+        return text.replace(find, replace);
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(pos) = lower[i..].find(&needle) {
+        out.push_str(&text[i..i + pos]);
+        out.push_str(replace);
+        i += pos + needle.len();
+    }
+    out.push_str(&text[i..]);
+    out
+}
+
 /// Supprime un locuteur ; ses répliques passent au premier locuteur restant.
 pub fn remove_speaker(p: &mut Project, index: usize) {
     if index >= p.speakers.len() {
@@ -248,6 +293,20 @@ mod tests {
         // Bloqué par le mot suivant (début 2.0, durée 0.3 → départ max 1.7).
         nudge_word(&mut p, Selection::word(0, 1), 5.0);
         assert!((p.lines[0].words[1].start - 1.7).abs() < 1e-9);
+    }
+
+    #[test]
+    fn find_and_replace() {
+        let mut p = project();
+        assert_eq!(find_lines(&p, "DEUX", true), vec![0]);
+        assert!(find_lines(&p, "DEUX", false).is_empty());
+        // Même nombre de mots : timing conservé.
+        assert_eq!(replace_all(&mut p, "Deux", "2", true), 1);
+        assert_eq!(p.lines[0].text(), "un 2 trois");
+        assert_eq!(p.lines[0].words[1].start, 1.5);
+        // Un mot devient deux : répartition sur la réplique.
+        replace_all(&mut p, "quatre", "quatre cinq", false);
+        assert_eq!(p.lines[1].words.len(), 2);
     }
 
     #[test]

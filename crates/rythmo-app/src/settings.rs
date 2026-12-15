@@ -19,6 +19,9 @@ pub struct Settings {
     pub analyze_isolate: bool,
     pub export_burned: bool,
     pub export_band: bool,
+    /// Cadence d'export (images/s) ; 0 = celle de la source.
+    pub export_fps: f64,
+    pub export_without_voices: bool,
     pub export_dir: Option<PathBuf>,
     pub volume: f32,
 }
@@ -36,6 +39,8 @@ impl Default for Settings {
             analyze_isolate: false,
             export_burned: true,
             export_band: true,
+            export_fps: 60.0,
+            export_without_voices: false,
             export_dir: None,
             volume: 1.0,
         }

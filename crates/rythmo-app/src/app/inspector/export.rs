@@ -28,6 +28,25 @@ impl RythmoApp {
                 _ => {}
             }
         });
+        theme::section(ui, "Image et son", |ui| {
+            theme::row(ui, "Cadence", |ui| {
+                theme::segmented(ui, &mut self.export.fps, &[(60.0, "60 i/s"), (30.0, "30 i/s"), (0.0, "Source")]);
+            });
+            theme::hint(ui, "60 i/s rend le défilement de la bande plus fluide (la vidéo source est adaptée).");
+            theme::row(ui, "Son", |ui| {
+                theme::segmented(ui, &mut self.export.without_voices, &[(false, "Original"), (true, "Sans voix")]);
+            });
+            theme::hint(ui, "« Sans voix » retire les dialogues d'origine et garde musique et bruitages, pour enregistrer le doublage par-dessus. Calcul local, lent sans GPU.");
+            ui.horizontal(|ui| {
+                let can = !self.busy();
+                if ui.add_enabled(can, egui::Button::new("Piste sans voix (FLAC)…")).clicked() {
+                    self.start_stem_export(rythmo_engine::Stem::WithoutVoices);
+                }
+                if ui.add_enabled(can, egui::Button::new("Voix seules (FLAC)…")).clicked() {
+                    self.start_stem_export(rythmo_engine::Stem::VoicesOnly);
+                }
+            });
+        });
         theme::section(ui, "Encodage vidéo", |ui| {
             theme::segmented(ui, &mut self.export.encoder, &[(Encoder::Auto, "Automatique"), (Encoder::Nvenc, "NVENC"), (Encoder::X264, "x264")]);
             theme::hint(ui, "Automatique : NVENC (GPU NVIDIA) si disponible, sinon x264.");
@@ -43,10 +62,10 @@ impl RythmoApp {
                 egui::Grid::new("recap").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                     for (k, v) in [
                         ("Durée", human_secs(dur as f32)),
-                        ("Cadence", format!("{:.3} i/s", info.fps())),
+                        ("Cadence", if self.export.fps > 0.0 { format!("{:.0} i/s (source {:.3})", self.export.fps, info.fps()) } else { format!("{:.3} i/s", info.fps()) }),
                         ("Vidéo", format!("{} × {}", info.width, out_h)),
                         ("Bande", format!("{} × {}", bw, bh)),
-                        ("Images", format!("{}", (dur * info.fps()).round())),
+                        ("Images", format!("{}", (dur * if self.export.fps > 0.0 { self.export.fps } else { info.fps() }).round())),
                     ] {
                         ui.label(RichText::new(k).color(TEXT2));
                         ui.label(RichText::new(v).font(egui::FontId::monospace(12.0)).color(TEXT));

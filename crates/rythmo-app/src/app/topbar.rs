@@ -28,7 +28,7 @@ impl RythmoApp {
                 if self.player.path.is_some() {
                     ui.add_space(12.0);
                     let mut mode = self.mode;
-                    if theme::segmented(ui, &mut mode, &[(Mode::Edit, "Édition"), (Mode::Style, "Style"), (Mode::Export, "Export")]) {
+                    if theme::segmented(ui, &mut mode, &[(Mode::Edit, "Édition"), (Mode::Script, "Texte"), (Mode::Style, "Style"), (Mode::Export, "Export")]) {
                         self.set_mode(mode);
                     }
                 }

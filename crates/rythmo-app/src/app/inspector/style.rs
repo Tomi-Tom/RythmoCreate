@@ -38,6 +38,14 @@ impl RythmoApp {
             }
         });
 
+        // Part des mots qui doivent rapetisser pour tenir dans leur durée (mis en cache).
+        let key = format!("{}|{}", serde_json::to_string(&self.project.style).unwrap_or_default(), self.project.lines.iter().map(|l| l.words.len()).sum::<usize>());
+        if self.squash_cache.as_ref().map(|(k, _)| k != &key).unwrap_or(true) {
+            let ratio = self.renderer.squash_ratio(&self.project, &self.project.style);
+            self.squash_cache = Some((key, ratio));
+        }
+        let squash = self.squash_cache.as_ref().map_or(0.0, |(_, r)| *r);
+        let mut auto_speed = false;
         let st = &mut self.project.style;
         theme::section(ui, "Défilement", |ui| {
             theme::row(ui, "Vitesse", |ui| {
@@ -47,6 +55,21 @@ impl RythmoApp {
                 interacting |= ui.add(egui::Slider::new(&mut st.sync_position, 0.05..=0.9).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).dragged();
             });
             theme::hint(ui, "Vitesse de référence pour une image de 1920 px de large.");
+            theme::row(ui, "Écrasement max", |ui| {
+                interacting |= ui
+                    .add(egui::Slider::new(&mut st.min_squash, 0.4..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+                    .on_hover_text("En dessous, les lettres ne sont plus écrasées : le mot rapetisse en gardant ses proportions.")
+                    .dragged();
+            });
+            if squash > 0.005 {
+                ui.horizontal_wrapped(|ui| {
+                    let color = if squash > 0.10 { ACCENT } else { TEXT2 };
+                    ui.label(RichText::new(format!("{:.0} % des mots sont trop rapides pour leur taille et rapetissent.", squash * 100.0)).small().color(color));
+                    if ui.small_button("Ajuster la vitesse").on_hover_text("Plus petite vitesse (≤ 1000 px/s) pour que 8 % des mots au plus rapetissent").clicked() {
+                        auto_speed = true;
+                    }
+                });
+            }
         });
         theme::section(ui, "Disposition", |ui| {
             theme::row(ui, "Position", |ui| {
@@ -93,6 +116,11 @@ impl RythmoApp {
             ui.checkbox(&mut st.show_names, "Nom du locuteur");
             ui.checkbox(&mut st.show_cuts, "Changements de plan");
         });
+        if auto_speed && !self.project.lines.is_empty() {
+            let pps = self.renderer.suggest_speed(&self.project, 0.08);
+            self.project.style.pixels_per_second = pps;
+            self.info(&format!("Vitesse ajustée à {pps:.0} px/s."));
+        }
         if ui.button("Rétablir le style par défaut").clicked() {
             self.project.style = Default::default();
             PRESETS[0].apply(&mut self.project);

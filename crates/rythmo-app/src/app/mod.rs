@@ -19,6 +19,7 @@ mod dialogs;
 mod editing;
 mod input;
 mod inspector;
+mod script;
 mod stage;
 mod tasks;
 mod toasts;
@@ -53,6 +54,7 @@ pub(crate) const VIDEO_EXT: &[&str] = &["mkv", "mp4", "mov", "avi", "webm", "m4v
 #[derive(PartialEq, Clone, Copy)]
 pub(crate) enum Mode {
     Edit,
+    Script,
     Style,
     Export,
 }
@@ -87,6 +89,10 @@ pub(crate) struct ExportSettings {
     pub band: bool,
     pub scope: Scope,
     pub encoder: Encoder,
+    /// Cadence de sortie (images/s) ; 0 = celle de la source.
+    pub fps: f64,
+    /// Son de la vidéo exportée sans les voix d'origine (musique + bruitages).
+    pub without_voices: bool,
 }
 
 /// Ce que l'application fera du résultat d'une tâche.
@@ -95,6 +101,7 @@ pub(crate) enum JobKind {
     Speakers,
     Realign,
     Export { outputs: Vec<PathBuf> },
+    Stem { output: PathBuf },
     OpenUrl,
     Models,
 }
@@ -132,6 +139,9 @@ pub struct RythmoApp {
     pub(crate) last_autosave: Instant,
     /// Texte de la réplique en cours de modification (index, texte d'origine, tampon).
     pub(crate) line_text: Option<(usize, String, String)>,
+    /// Diagnostic « mots trop rapides » (clé du style, proportion).
+    pub(crate) squash_cache: Option<(String, f32)>,
+    pub(crate) script: script::ScriptState,
 }
 
 impl RythmoApp {
@@ -170,7 +180,14 @@ impl RythmoApp {
                 isolate: settings.analyze_isolate,
                 scope: Scope::Whole,
             },
-            export: ExportSettings { burned: settings.export_burned, band: settings.export_band, scope: Scope::Whole, encoder: Encoder::Auto },
+            export: ExportSettings {
+                burned: settings.export_burned,
+                band: settings.export_band,
+                scope: Scope::Whole,
+                encoder: Encoder::Auto,
+                fps: settings.export_fps,
+                without_voices: settings.export_without_voices,
+            },
             settings,
             toasts: Vec::new(),
             focus_word_text: false,
@@ -182,6 +199,8 @@ impl RythmoApp {
             models_open: false,
             last_autosave: Instant::now(),
             line_text: None,
+            squash_cache: None,
+            script: script::ScriptState::default(),
         };
         if !app.player.has_audio_output() {
             app.error("Aucune sortie audio disponible : la lecture sera muette.");
@@ -192,6 +211,7 @@ impl RythmoApp {
         match mode {
             Some("style") => app.set_mode(Mode::Style),
             Some("export") => app.set_mode(Mode::Export),
+            Some("script") => app.set_mode(Mode::Script),
             Some("analyze") => app.analyze.open = true,
             Some("models") => app.models_open = true,
             _ => {}
@@ -351,6 +371,8 @@ impl RythmoApp {
         s.analyze_isolate = self.analyze.isolate;
         s.export_burned = self.export.burned;
         s.export_band = self.export.band;
+        s.export_fps = self.export.fps;
+        s.export_without_voices = self.export.without_voices;
         s.volume = self.player.volume;
         s.save();
     }
@@ -401,7 +423,13 @@ impl eframe::App for RythmoApp {
                 }
             });
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0).inner_margin(Margin::same(14))).show(ui, |ui| self.stage(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0).inner_margin(Margin::same(14))).show(ui, |ui| {
+            if self.mode == Mode::Script && self.player.path.is_some() {
+                self.script_view(ui)
+            } else {
+                self.stage(ui)
+            }
+        });
         self.dialogs(&ctx);
         self.toasts(&ctx);
     }

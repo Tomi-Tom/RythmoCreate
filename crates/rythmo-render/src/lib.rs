@@ -15,8 +15,24 @@ static FONT_STRAIGHT: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexSans-
 pub const REFERENCE_WIDTH: f32 = 1920.0;
 /// Étirement horizontal maximal des lettres avant d'espacer les lettres.
 const MAX_STRETCH: f32 = 1.8;
-/// Compression horizontale minimale (en dessous, le mot déborde).
+/// Compression horizontale absolue (cas extrêmes : le mot déborde alors un peu).
 const MIN_STRETCH: f32 = 0.35;
+/// Interlettrage maximal ajouté quand un mot dispose de beaucoup de place (fraction de la taille).
+const MAX_LETTER_SPACING: f32 = 0.12;
+/// Réduction de taille maximale d'un mot trop rapide (en gardant ses proportions).
+const MIN_SIZE_SCALE: f32 = 0.5;
+
+/// Ajustement d'un mot dans sa durée : (facteur de taille uniforme, étirement horizontal).
+/// `fit` = largeur disponible / largeur naturelle. Les lettres ne sont jamais écrasées sous
+/// `min_squash` : le mot rapetisse d'abord (jusqu'à `MIN_SIZE_SCALE`).
+pub fn fit_word(fit: f32, min_squash: f32) -> (f32, f32) {
+    let min_squash = min_squash.clamp(0.3, 1.0);
+    if fit >= min_squash {
+        return (1.0, fit.min(MAX_STRETCH));
+    }
+    let scale = (fit / min_squash).max(MIN_SIZE_SCALE);
+    (scale, (fit / scale).max(MIN_STRETCH))
+}
 
 pub struct Renderer {
     rounded: FontRef<'static>,
@@ -71,6 +87,26 @@ fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
 pub fn effective_lanes(project: &Project) -> u32 {
     let max = project.style.lanes.max(1);
     project.speakers.iter().map(|s| s.lane.min(max - 1) + 1).max().unwrap_or(1)
+}
+
+/// Silence maximal entre deux mots absorbé par l'écriture du premier (s).
+const JOIN_GAP_S: f64 = 0.35;
+
+/// Fin visuelle d'un mot : il s'étale jusqu'au mot suivant si le silence entre eux est court,
+/// comme sur une bande rythmo écrite à la main.
+pub fn visual_end(words: &[rythmo_core::Word], i: usize) -> Seconds {
+    let w = &words[i];
+    match words.get(i + 1) {
+        Some(n) if n.start - w.end <= JOIN_GAP_S && n.start > w.end => n.start,
+        _ => w.end,
+    }
+}
+
+/// Taille du texte des mots (px) : plafonnée selon la vitesse pour qu'à débit normal
+/// (~13 lettres/s) les mots gardent des proportions lisibles.
+pub fn word_size(style: &Style, g: &BandGeometry) -> f32 {
+    let pill_h = g.lane_h * 0.70;
+    ((pill_h * 0.74).min(g.px_per_sec * 0.14).max(pill_h * 0.3) * style.text_scale.clamp(0.4, 2.0)).min(pill_h * 0.95)
 }
 
 /// Géométrie calculée pour une taille de bande donnée.
@@ -230,18 +266,18 @@ impl Renderer {
             }
 
             // Mots
-            // Taille plafonnée selon la vitesse : à débit normal (~13 lettres/s), les mots gardent
-            // des proportions lisibles au lieu d'être écrasés quand la piste est très haute.
-            let size = ((pill_h * 0.74).min(g.px_per_sec * 0.2).max(pill_h * 0.3) * style.text_scale.clamp(0.4, 2.0)).min(pill_h * 0.95);
+            let size = word_size(style, &g);
             let cy = pill_y + pill_h * 0.5;
-            for w in &line.words {
+            for (wi, w) in line.words.iter().enumerate() {
                 if w.end < vis_a || w.start > vis_b {
                     continue;
                 }
-                // Petit espace visuel entre mots consécutifs.
-                let gap = (6.0 * scale).min(w.duration() as f32 * g.px_per_sec * 0.3);
+                // Le mot s'étale jusqu'au suivant (court silence inclus), avec un petit espace.
+                let span = visual_end(&line.words, wi) - w.start;
+                // Espace entre mots proportionnel à la taille du texte (≈ une espace typographique).
+                let gap = (size * 0.28).max(6.0 * scale).min(span as f32 * g.px_per_sec * 0.3);
                 let wx0 = g.x_of(w.start, t) + gap / 2.0;
-                let width = (w.duration() as f32 * g.px_per_sec - gap).max(1.0);
+                let width = (span as f32 * g.px_per_sec - gap).max(1.0);
                 let active = t >= w.start && t < w.end;
                 let sy = if active && style.pulse {
                     let p = ((t - w.start) / w.duration().max(1e-3)) as f32;
@@ -253,8 +289,8 @@ impl Renderer {
                 let said_color = if luminance(style.background) > 0.6 { sp.color } else { lighten(sp.color, 0.25) };
                 // Texte blanc (à venir) puis recouvert de la couleur du perso à gauche de la barre.
                 let outline = style.outline;
-                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, style.text_color, outline, None);
-                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, said_color, outline, Some(&said));
+                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, style.text_color, outline, style.min_squash, None);
+                self.draw_fitted(pm, &w.text, wx0, width, cy, size, sy, said_color, outline, style.min_squash, Some(&said));
             }
         }
 
@@ -331,6 +367,50 @@ impl Renderer {
         (out, pen)
     }
 
+    fn with_font(&self, font: BandFont) -> Renderer {
+        let f = match font {
+            BandFont::Rounded => self.rounded.clone(),
+            BandFont::Straight => self.straight.clone(),
+        };
+        Renderer { rounded: self.rounded.clone(), straight: self.straight.clone(), font: f }
+    }
+
+    /// Part des mots (0–1) qui ne tiennent pas dans leur durée sans rapetisser, avec ce style.
+    pub fn squash_ratio(&self, project: &Project, style: &Style) -> f32 {
+        let r = self.with_font(style.font);
+        let (w, h) = Self::band_size(style, 1920, 1080);
+        let g = BandGeometry::new(style, effective_lanes(project), w, h);
+        let size = word_size(style, &g);
+        let (mut tight, mut total) = (0usize, 0usize);
+        for (line, wi) in project.lines.iter().flat_map(|l| (0..l.words.len()).map(move |i| (l, i))) {
+            let w = &line.words[wi];
+            let natural = r.measure(&w.text, size);
+            if natural <= 0.0 {
+                continue;
+            }
+            total += 1;
+            let width = (visual_end(&line.words, wi) - w.start) as f32 * g.px_per_sec - 6.0;
+            if width / natural < style.min_squash {
+                tight += 1;
+            }
+        }
+        if total == 0 { 0.0 } else { tight as f32 / total as f32 }
+    }
+
+    /// Plus petite vitesse (px/s, ≤ 1000) pour laquelle au plus `target` des mots doivent rapetisser.
+    pub fn suggest_speed(&self, project: &Project, target: f32) -> f32 {
+        let mut style = project.style.clone();
+        let mut pps = 150.0;
+        while pps < 1000.0 {
+            style.pixels_per_second = pps;
+            if self.squash_ratio(project, &style) <= target {
+                return pps;
+            }
+            pps += 25.0;
+        }
+        1000.0
+    }
+
     /// Mesure la largeur naturelle d'un texte à la taille `size` (px).
     pub fn measure(&self, text: &str, size: f32) -> f32 {
         let k = size / self.font.units_per_em().unwrap_or(1000.0);
@@ -339,18 +419,22 @@ impl Renderer {
 
     /// Dessine `text` étiré pour occuper exactement `[x, x + width]`, centré verticalement sur `cy`.
     #[allow(clippy::too_many_arguments)]
-    fn draw_fitted(&self, pm: &mut Pixmap, text: &str, x: f32, width: f32, cy: f32, size: f32, sy: f32, c: Rgba, outline: bool, mask: Option<&Mask>) {
+    fn draw_fitted(&self, pm: &mut Pixmap, text: &str, x: f32, width: f32, cy: f32, size: f32, sy: f32, c: Rgba, outline: bool, min_squash: f32, mask: Option<&Mask>) {
         let natural = self.measure(text, size);
         if natural <= 0.0 {
             return;
         }
-        let stretch = (width / natural).clamp(MIN_STRETCH, MAX_STRETCH);
+        let (scale, stretch) = fit_word(width / natural, min_squash);
+        let size = size * scale;
+        let natural = natural * scale;
         let n = text.chars().count();
         let extra = (width - natural * stretch).max(0.0);
+        // Interlettrage plafonné (lisibilité) : au-delà, la place restante reste vide après le mot.
+        let max_spacing = size * MAX_LETTER_SPACING;
         let (spacing, x) = if n > 1 {
-            (extra / (n - 1) as f32, x)
+            ((extra / (n - 1) as f32).min(max_spacing), x)
         } else {
-            (0.0, x + extra / 2.0)
+            (0.0, x)
         };
         let k = size / self.font.units_per_em().unwrap_or(1000.0);
         let asc = self.font.ascent_unscaled();
@@ -445,6 +529,21 @@ mod tests {
             ],
         });
         p
+    }
+
+    #[test]
+    fn words_never_squashed_below_limit() {
+        // Assez de place : étirement simple.
+        assert_eq!(fit_word(1.2, 0.72), (1.0, 1.2));
+        // Un peu serré : on écrase jusqu'à la limite.
+        assert_eq!(fit_word(0.8, 0.72), (1.0, 0.8));
+        // Trop serré : le mot rapetisse, l'écrasement reste à la limite.
+        let (scale, sx) = fit_word(0.5, 0.72);
+        assert!((scale - 0.5 / 0.72).abs() < 1e-6 && (sx - 0.72).abs() < 1e-6);
+        // Extrême : taille minimale atteinte, déborde.
+        let (scale, sx) = fit_word(0.1, 0.72);
+        assert_eq!(scale, MIN_SIZE_SCALE);
+        assert!(sx < 0.72);
     }
 
     #[test]

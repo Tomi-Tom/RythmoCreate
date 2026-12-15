@@ -67,6 +67,9 @@ pub struct Style {
     pub outline: bool,
     /// Multiplicateur de taille du texte.
     pub text_scale: f32,
+    /// Écrasement horizontal maximal des lettres (1 = jamais, 0,72 = jusqu'à 72 % de la largeur).
+    /// Au-delà, le mot rapetisse en gardant ses proportions, pour rester lisible.
+    pub min_squash: f32,
     pub font: BandFont,
     pub show_cuts: bool,
     pub show_countdown: bool,
@@ -79,7 +82,7 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Style {
-            pixels_per_second: 420.0,
+            pixels_per_second: 520.0,
             height_ratio: 0.28,
             sync_position: 0.25,
             lanes: 2,
@@ -87,6 +90,7 @@ impl Default for Style {
             text_color: Rgba::WHITE,
             outline: true,
             text_scale: 1.0,
+            min_squash: 0.72,
             font: BandFont::Straight,
             show_cuts: true,
             show_countdown: true,

@@ -134,6 +134,11 @@ fn identify_into(project: &mut Project, model: &mut impl SpeakerIdentifier, pcm:
     Ok(())
 }
 
+/// Produit une piste sans voix (musique + bruitages) ou avec les voix seules (FLAC stéréo).
+pub fn write_stem(source: &AudioSource, stem: crate::stages::separate::Stem, out: &std::path::Path, use_gpu: bool, task: &mut Task) -> Result<()> {
+    Separator::load(default_threads(), use_gpu, task)?.write_stem(source, stem, out, task)
+}
+
 /// Recale uniquement les répliques comprises dans [from, to] (n'extrait que l'audio utile).
 pub fn realign_range(project: &mut Project, from: f64, to: f64, audio_track: usize, use_gpu: bool, task: &mut Task) -> Result<usize> {
     if !align::supports(&project.language) {

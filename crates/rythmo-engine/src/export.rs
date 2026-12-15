@@ -35,6 +35,12 @@ pub struct ExportOptions {
     pub duration: Option<f64>,
     /// Piste audio à garder dans la vidéo incrustée.
     pub audio_track: usize,
+    /// Fichier audio à utiliser à la place de la piste d'origine (ex. version sans voix),
+    /// aligné sur le début de l'extrait.
+    pub audio_override: Option<PathBuf>,
+    /// Cadence de sortie (images/s) ; `None` = celle de la source. Une cadence élevée (60)
+    /// rend le défilement de la bande plus fluide.
+    pub fps: Option<f64>,
     pub encoder: Encoder,
 }
 
@@ -71,7 +77,10 @@ pub fn export(project: &Project, opts: &ExportOptions, task: &mut Task) -> Resul
         bail!("aucune sortie demandée");
     }
     let info = probe(&opts.video)?;
-    let fps = info.fps();
+    if info.width == 0 {
+        bail!("ce fichier ne contient pas d'image : l'export demande une vidéo");
+    }
+    let fps = opts.fps.filter(|f| *f > 1.0).unwrap_or(info.fps());
     let style = &project.style;
     let (bw, bh) = Renderer::band_size(style, info.width, info.height);
     let duration = opts.duration.unwrap_or(info.duration - opts.start).min(info.duration - opts.start);
@@ -79,7 +88,12 @@ pub fn export(project: &Project, opts: &ExportOptions, task: &mut Task) -> Resul
         bail!("extrait vide (début {} / durée média {})", opts.start, info.duration);
     }
     let total = (duration * fps).round() as u64;
-    let rate = format!("{}/{}", info.fps_num, info.fps_den);
+    let rate = match opts.fps.filter(|f| *f > 1.0) {
+        Some(f) => format!("{f}"),
+        None => format!("{}/{}", info.fps_num, info.fps_den),
+    };
+    // Vidéo source amenée à la cadence de sortie si elle diffère.
+    let video_in = if opts.fps.is_some() { format!("[0:v]fps={rate},setsar=1") } else { "[0:v]setsar=1".to_string() };
 
     let mut cmd = Command::new(ffmpeg_bin());
     cmd.args(["-y", "-v", "error", "-stats"]);
@@ -91,6 +105,14 @@ pub fn export(project: &Project, opts: &ExportOptions, task: &mut Task) -> Resul
         band_input = 0;
     }
     cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{bw}x{bh}"), "-r", &rate]).args(SAFE_INPUT).args(["-i", "pipe:0"]);
+    // Piste audio de remplacement (entrée suivante).
+    let audio_map = match (&opts.burned, &opts.audio_override) {
+        (Some(_), Some(audio)) => {
+            cmd.args(SAFE_INPUT).arg("-i").arg(audio);
+            format!("{}:a:0", band_input + 1)
+        }
+        _ => format!("0:a:{}?", opts.audio_track),
+    };
 
     let mut fc = Vec::new();
     let (burn_band, only_band) = match (&opts.burned, &opts.band_only) {
@@ -102,15 +124,15 @@ pub fn export(project: &Project, opts: &ExportOptions, task: &mut Task) -> Resul
     };
     if opts.burned.is_some() {
         match style.layout {
-            Layout::Below => fc.push(format!("[0:v]setsar=1,pad=iw:ih+{bh}:0:0:black[base];[base]{burn_band}overlay=0:main_h-overlay_h:format=auto[out]")),
-            Layout::Overlay => fc.push(format!("[0:v]setsar=1[base];[base]{burn_band}overlay=0:main_h-overlay_h:format=auto[out]")),
+            Layout::Below => fc.push(format!("{video_in},pad=iw:ih+{bh}:0:0:black[base];[base]{burn_band}overlay=0:main_h-overlay_h:format=auto[out]")),
+            Layout::Overlay => fc.push(format!("{video_in}[base];[base]{burn_band}overlay=0:main_h-overlay_h:format=auto[out]")),
         }
     }
     if !fc.is_empty() {
         cmd.args(["-filter_complex", &fc.join(";")]);
     }
     if let Some(out) = &opts.burned {
-        cmd.args(["-map", "[out]", "-map", &format!("0:a:{}?", opts.audio_track)]);
+        cmd.args(["-map", "[out]", "-map", &audio_map]);
         cmd.args(video_codec_args(opts.encoder));
         cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]).arg(out);
     }

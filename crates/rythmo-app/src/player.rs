@@ -213,6 +213,9 @@ impl Default for Player {
 impl Player {
     pub fn open(&mut self, path: &Path) -> anyhow::Result<()> {
         let info = probe(path)?;
+        if info.width == 0 {
+            anyhow::bail!("ce fichier ne contient pas d'image (audio seul)");
+        }
         self.pause();
         self.path = Some(path.to_path_buf());
         self.audio_track = 0;

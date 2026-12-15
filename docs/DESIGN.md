@@ -111,7 +111,7 @@ ffmpeg est appelé en sous-processus (binaire fourni avec l'installeur Windows).
 3. **M3** — alignement forcé CTC (précision mot) + détection des plans. ✅
 4. **M4** — application egui : lecture, timeline éditable, options, aperçu. ✅ (première version)
 5. **M5** — identification des locuteurs ✅ (test 3 voix alternées : 17/17 répliques bien attribuées, nombre de voix
-   estimé correctement ; voix unique → 1 locuteur). Isolation des voix ✅. Reste : packaging Windows/Linux.
+   estimé correctement ; voix unique → 1 locuteur). Isolation des voix ✅, piste sans voix (M&E) ✅. Reste : packaging Windows.
 
 ## Long terme
 

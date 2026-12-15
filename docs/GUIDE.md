@@ -35,16 +35,30 @@ ensuite tout fonctionne hors ligne.
 - **1 – 9** : attribuer la réplique au locuteur n ; renommer / recolorer les locuteurs dans le panneau.
 - **Outils** : recaler tous les mots, recaler la plage, réidentifier les locuteurs.
 
+## 3 bis. Éditer le texte (espace Texte)
+
+Toutes les répliques sous forme de script : cliquer un timecode pour y aller, changer le locuteur, modifier
+le texte directement (validé en quittant le champ), ▶ pour écouter. **Rechercher / remplacer** corrige d'un
+coup une erreur récurrente (nom propre mal transcrit…). La réplique en cours de lecture est surlignée.
+
 ## 4. Régler le style (espace Style)
 
 À l'arrêt, l'aperçu tourne en boucle (dialogues du projet ou texte d'exemple) : chaque réglage est visible
 immédiatement. Préréglages, vitesse de défilement, position de la barre de synchro, hauteur, nombre de lignes,
 police (droite / arrondie), couleurs, contour, repères (décompte, noms, plans, animation du mot).
 
+**Lisibilité** : les lettres ne sont jamais écrasées au-delà de « Écrasement max » ; un mot trop rapide
+rapetisse en gardant ses proportions. Le panneau indique la part de mots concernés et **Ajuster la vitesse**
+propose une vitesse de défilement adaptée au débit des dialogues.
+
 ## 5. Exporter (espace Export)
 
 - **Vidéo avec bande incrustée** (MP4) et/ou **bande seule avec transparence** (MOV ProRes 4444) en une passe.
 - Film entier ou plage sélectionnée (pratique pour valider un extrait avant le film complet).
+- **Cadence** : 60 i/s par défaut (défilement fluide), 30 i/s ou celle de la source.
+- **Son « Sans voix »** : les dialogues d'origine sont retirés (musique et bruitages conservés) pour
+  enregistrer le doublage par-dessus. Boutons « Piste sans voix » / « Voix seules » pour obtenir ces pistes
+  en FLAC.
 - **Fichier › Exporter les sous-titres** : SRT ou WebVTT, avec ou sans noms des locuteurs.
 
 ## Raccourcis

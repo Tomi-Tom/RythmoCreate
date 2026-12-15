@@ -96,18 +96,45 @@ impl RythmoApp {
         let burned = self.export.burned.then(|| dir.join(format!("{stem}{suffix}_rythmo.mp4")));
         let band = self.export.band.then(|| dir.join(format!("{stem}{suffix}_bande.mov")));
         let outputs = burned.iter().chain(band.iter()).cloned().collect();
-        let opts = ExportOptions {
-            video,
+        let mut opts = ExportOptions {
+            video: video.clone(),
             burned,
             band_only: band,
             start: range.map_or(0.0, |r| r.0),
             duration: range.map(|r| r.1 - r.0),
             audio_track: self.player.audio_track,
+            audio_override: None,
+            fps: (self.export.fps > 0.0).then_some(self.export.fps),
             encoder: self.export.encoder,
         };
         let project = self.project.clone();
+        let (without_voices, gpu) = (self.export.without_voices && opts.burned.is_some(), self.analyze.gpu);
+        let tmp = crate::settings::config_dir().join("export-sans-voix.flac");
         self.run("Export", JobKind::Export { outputs }, move |task| {
-            rythmo_engine::export(&project, &opts, task)?;
+            if without_voices {
+                // Piste musique + bruitages calculée pour la même plage, puis utilisée comme son.
+                let source = rythmo_engine::AudioSource::new(&video, opts.audio_track).range(opts.start, opts.duration);
+                std::fs::create_dir_all(tmp.parent().unwrap())?;
+                rythmo_engine::write_stem(&source, rythmo_engine::Stem::WithoutVoices, &tmp, gpu, task)?;
+                opts.audio_override = Some(tmp.clone());
+            }
+            let result = rythmo_engine::export(&project, &opts, task);
+            let _ = std::fs::remove_file(&tmp);
+            result?;
+            Ok(JobOutput::Done)
+        });
+    }
+
+    /// Enregistre seulement la piste sans voix (ou les voix seules) en FLAC.
+    pub(crate) fn start_stem_export(&mut self, stem: rythmo_engine::Stem) {
+        let Some(media) = self.player.path.clone() else { return };
+        let Ok(range) = self.chosen_range(self.export.scope) else { return };
+        let suffix = if stem == rythmo_engine::Stem::WithoutVoices { "sans-voix" } else { "voix" };
+        let Some(output) = rfd::FileDialog::new().add_filter("FLAC", &["flac"]).set_file_name(self.default_name(&format!("{suffix}.flac"))).save_file() else { return };
+        let source = rythmo_engine::AudioSource::new(&media, self.player.audio_track).range(range.map_or(0.0, |r| r.0), range.map(|r| r.1 - r.0));
+        let (gpu, out) = (self.analyze.gpu, output.clone());
+        self.run("Séparation des voix", JobKind::Stem { output }, move |task| {
+            rythmo_engine::write_stem(&source, stem, &out, gpu, task)?;
             Ok(JobOutput::Done)
         });
     }
@@ -204,6 +231,9 @@ impl RythmoApp {
             (JobKind::Export { outputs }, _) => {
                 let names = outputs.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect::<Vec<_>>().join(", ");
                 self.info(&format!("Export terminé ({}) : {names}", human_secs(secs)));
+            }
+            (JobKind::Stem { output }, _) => {
+                self.info(&format!("Piste enregistrée ({}) : {}", human_secs(secs), output.file_name().unwrap_or_default().to_string_lossy()));
             }
             (JobKind::OpenUrl, JobOutput::File(path)) => {
                 self.info(&format!("Vidéo téléchargée : {}", path.file_name().unwrap_or_default().to_string_lossy()));

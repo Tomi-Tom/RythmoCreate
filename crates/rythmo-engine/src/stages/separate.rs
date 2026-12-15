@@ -191,26 +191,84 @@ impl Resampler {
 
 impl VoiceIsolator for Separator {
     fn isolate(&mut self, source: &AudioSource, task: &mut Task) -> Result<Vec<f32>> {
+        let mut resampler = Resampler::new();
+        let mut out16 = Vec::new();
+        self.stream(source, "Isolation des voix", task, |_, _, vl, vr, last| {
+            let mono: Vec<f32> = vl.iter().zip(vr).map(|(a, b)| 0.5 * (a + b)).collect();
+            resampler.push(&mono, &mut out16, last);
+            Ok(())
+        })?;
+        Ok(out16)
+    }
+}
+
+/// Piste à produire par [`Separator::write_stem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stem {
+    /// Musique et bruitages (mélange d'origine moins les voix) : la piste « M&E » du doublage.
+    WithoutVoices,
+    /// Voix seules.
+    VoicesOnly,
+}
+
+impl Separator {
+    /// Écrit une piste stéréo 44,1 kHz (FLAC) sans voix, ou avec les voix seules.
+    pub fn write_stem(&mut self, source: &AudioSource, stem: Stem, out: &std::path::Path, task: &mut Task) -> Result<()> {
+        let mut enc = std::process::Command::new(crate::media::ffmpeg_bin())
+            .args(["-v", "error", "-y", "-f", "f32le", "-ar", &SR.to_string(), "-ac", "2"])
+            .args(crate::media::SAFE_INPUT)
+            .args(["-i", "pipe:0", "-c:a", "flac"])
+            .arg(out)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("impossible de lancer ffmpeg (encodage)")?;
+        let mut stdin = enc.stdin.take().context("entrée ffmpeg")?;
+        let label = match stem {
+            Stem::WithoutVoices => "Suppression des voix",
+            Stem::VoicesOnly => "Extraction des voix",
+        };
+        let result = self.stream(source, label, task, |ml, mr, vl, vr, _| {
+            let mut buf = Vec::with_capacity(ml.len() * 8);
+            for i in 0..ml.len() {
+                let (l, r) = match stem {
+                    Stem::WithoutVoices => (ml[i] - vl[i], mr[i] - vr[i]),
+                    Stem::VoicesOnly => (vl[i], vr[i]),
+                };
+                buf.extend_from_slice(&l.to_le_bytes());
+                buf.extend_from_slice(&r.to_le_bytes());
+            }
+            use std::io::Write;
+            stdin.write_all(&buf).context("écriture vers ffmpeg")
+        });
+        drop(stdin);
+        let out_status = enc.wait_with_output()?;
+        result?;
+        if !out_status.status.success() {
+            anyhow::bail!("encodage de la piste échoué : {}", String::from_utf8_lossy(&out_status.stderr));
+        }
+        Ok(())
+    }
+
+    /// Lit la source en stéréo 44,1 kHz par fenêtres et transmet, pour chaque portion utile,
+    /// le mélange d'origine et les voix estimées : `sink(mix_g, mix_d, voix_g, voix_d, dernier)`.
+    fn stream(&mut self, source: &AudioSource, label: &str, task: &mut Task, mut sink: impl FnMut(&[f32], &[f32], &[f32], &[f32], bool) -> Result<()>) -> Result<()> {
         let total_secs = source.seconds()?;
         let mut child = source.command(SR as u32, 2).stderr(std::process::Stdio::null()).spawn().context("impossible de lancer ffmpeg")?;
         let mut stdout = std::io::BufReader::with_capacity(1 << 20, child.stdout.take().context("stdout ffmpeg")?);
-        let result = self.run(&mut stdout, total_secs, task);
+        let result = self.run(&mut stdout, total_secs, label, task, &mut sink);
         if result.is_err() {
             let _ = child.kill();
         }
         let _ = child.wait();
         result
     }
-}
 
-impl Separator {
     /// Boucle de traitement en flux sur un PCM stéréo 44,1 kHz (f32le).
-    fn run(&mut self, stdout: &mut impl Read, total_secs: f64, task: &mut Task) -> Result<Vec<f32>> {
+    fn run(&mut self, stdout: &mut impl Read, total_secs: f64, label: &str, task: &mut Task, sink: &mut impl FnMut(&[f32], &[f32], &[f32], &[f32], bool) -> Result<()>) -> Result<()> {
         // Tampons stéréo, précédés de TRIM zéros (comme l'implémentation de référence).
         let mut l: Vec<f32> = vec![0.0; TRIM];
         let mut r: Vec<f32> = vec![0.0; TRIM];
-        let mut resampler = Resampler::new();
-        let mut out16 = Vec::new();
         let mut consumed = 0usize; // échantillons d'entrée réels lus
         let mut produced = 0usize; // échantillons de sortie (44,1 kHz) émis
         let mut eof = false;
@@ -238,12 +296,12 @@ impl Separator {
             let [vl, vr] = self.process_chunk(&l[..CHUNK], &r[..CHUNK])?;
             // Partie utile : [TRIM, TRIM+GEN), bornée par ce qui reste réellement à produire.
             let take = GEN.min(consumed - produced);
-            let mono: Vec<f32> = (0..take).map(|i| 0.5 * (vl[TRIM + i] + vr[TRIM + i])).collect();
+            let span = TRIM..TRIM + take;
             produced += take;
             let last = eof && produced >= consumed;
-            resampler.push(&mono, &mut out16, last);
+            sink(&l[span.clone()], &r[span.clone()], &vl[span.clone()], &vr[span], last)?;
             let done = produced as f64 / SR as f64;
-            task.step(format!("Isolation des voix ({:.0} %)", done * 100.0 / total_secs.max(1e-6)), Some((done / total_secs.max(1e-6)) as f32))?;
+            task.step(format!("{label} ({:.0} %)", done * 100.0 / total_secs.max(1e-6)), Some((done / total_secs.max(1e-6)) as f32))?;
             if last {
                 break;
             }
@@ -252,7 +310,7 @@ impl Separator {
             l.truncate(real.saturating_sub(GEN));
             r.truncate(real.saturating_sub(GEN));
         }
-        Ok(out16)
+        Ok(())
     }
 }
 
