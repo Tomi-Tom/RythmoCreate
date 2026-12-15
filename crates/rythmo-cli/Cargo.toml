@@ -1,0 +1,16 @@
+[package]
+name = "rythmo-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rythmo-core.workspace = true
+rythmo-render.workspace = true
+rythmo-engine.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tiny-skia.workspace = true
+
+[[bin]]
+name = "rythmo"
+path = "src/main.rs"

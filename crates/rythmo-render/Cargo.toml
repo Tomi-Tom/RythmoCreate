@@ -1,0 +1,10 @@
+[package]
+name = "rythmo-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rythmo-core.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+anyhow.workspace = true

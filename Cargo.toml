@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+rythmo-core = { path = "crates/rythmo-core" }
+rythmo-render = { path = "crates/rythmo-render" }
+rythmo-engine = { path = "crates/rythmo-engine" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[profile.dev.package."*"]
+opt-level = 2

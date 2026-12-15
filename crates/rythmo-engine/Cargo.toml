@@ -1,0 +1,13 @@
+[package]
+name = "rythmo-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rythmo-core.workspace = true
+rythmo-render.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+tiny-skia.workspace = true
