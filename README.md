@@ -7,7 +7,7 @@ Créateur de **bandes rythmo** pour le doublage amateur — Windows & Linux, **g
 - Bande dynamique : couleurs par personnage, lettres étirées sur la durée réelle, barre de synchro, bips de décompte, repères de plans
 - Aperçu d'extrait puis export du film complet : **vidéo incrustée** + **bande seule avec transparence** (ProRes 4444) en une passe
 
-Voir [docs/DESIGN.md](docs/DESIGN.md) pour l'architecture et la feuille de route.
+Voir [docs/DESIGN.md](docs/DESIGN.md) pour l'architecture et la feuille de route, et [docs/TODO_WINDOWS_RTX.md](docs/TODO_WINDOWS_RTX.md) pour la mise en place Windows + GPU NVIDIA.
 
 ## Prérequis
 
