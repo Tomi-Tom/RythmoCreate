@@ -43,23 +43,6 @@ fn clean(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Répartit les mots d'un texte sur [start, end] proportionnellement à leur longueur.
-fn spread(text: &str, start: Seconds, end: Seconds) -> Vec<Word> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let weight = |w: &str| w.chars().filter(|c| c.is_alphanumeric()).count().max(1) as f64 + 1.0;
-    let total: f64 = words.iter().map(|w| weight(w)).sum();
-    let mut t = start;
-    words
-        .iter()
-        .map(|w| {
-            let d = (end - start) * weight(w) / total.max(1e-9);
-            let word = Word { text: (*w).to_string(), start: t, end: t + d * 0.92 };
-            t += d;
-            word
-        })
-        .collect()
-}
-
 /// Lit un fichier SRT ou WebVTT. Les répliques à tiret (« - Salut / - Bonjour ») sont séparées.
 pub fn parse(text: &str) -> Result<Vec<Line>> {
     let text = text.replace("\r\n", "\n").replace('\u{feff}', "");
@@ -87,9 +70,9 @@ pub fn parse(text: &str) -> Result<Vec<Line>> {
         let mut t = start;
         for p in parts {
             let d = (end - start) * p.len().max(1) as f64 / total as f64;
-            let words = spread(&p, t, t + d);
-            if !words.is_empty() {
-                lines.push(Line { speaker: 0, words });
+            let line = Line::from_text(0, &p, t, t + d);
+            if !line.words.is_empty() {
+                lines.push(line);
             }
             t += d;
         }

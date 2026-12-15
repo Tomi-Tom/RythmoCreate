@@ -16,5 +16,5 @@ pub mod task;
 
 pub use export::{export, Encoder, ExportOptions};
 pub use media::{audio, probe, AudioSource, MediaInfo};
-pub use pipeline::{analyze, identify_speakers, realign, AnalyzeOptions};
+pub use pipeline::{analyze, identify_speakers, realign, realign_range, AnalyzeOptions};
 pub use task::{is_cancelled, Cancelled, Progress, Task};

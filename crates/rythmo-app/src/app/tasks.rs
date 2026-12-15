@@ -71,6 +71,17 @@ impl RythmoApp {
         });
     }
 
+    /// Recale seulement les répliques comprises dans [a, b] (rapide : n'extrait que cet audio).
+    pub(crate) fn start_realign_range(&mut self, a: f64, b: f64) {
+        self.project.language = self.project_language();
+        let mut project = self.project.clone();
+        let (track, gpu) = (self.player.audio_track, self.analyze.gpu);
+        self.run("Calage mot par mot", JobKind::Realign, move |task| {
+            rythmo_engine::realign_range(&mut project, a, b, track, gpu, task)?;
+            Ok(JobOutput::Project(project))
+        });
+    }
+
     pub(crate) fn start_export(&mut self) {
         let Some(video) = self.player.path.clone() else { return };
         let Ok(range) = self.chosen_range(self.export.scope) else { return };

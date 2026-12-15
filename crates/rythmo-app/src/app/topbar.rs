@@ -128,6 +128,12 @@ impl RythmoApp {
                     self.start_realign();
                     ui.close();
                 }
+                if let Some((a, b)) = self.timeline.range {
+                    if ui.add_enabled(ready, egui::Button::new("Recaler les mots de la plage")).clicked() {
+                        self.start_realign_range(a, b);
+                        ui.close();
+                    }
+                }
                 if ui.add_enabled(ready && self.project.lines.len() > 1, egui::Button::new("Identifier les locuteurs")).clicked() {
                     self.start_speakers();
                     ui.close();

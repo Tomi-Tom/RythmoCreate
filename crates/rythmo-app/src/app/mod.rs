@@ -130,6 +130,8 @@ pub struct RythmoApp {
     /// Fenêtre de gestion des modèles.
     pub(crate) models_open: bool,
     pub(crate) last_autosave: Instant,
+    /// Texte de la réplique en cours de modification (index, texte d'origine, tampon).
+    pub(crate) line_text: Option<(usize, String, String)>,
 }
 
 impl RythmoApp {
@@ -179,6 +181,7 @@ impl RythmoApp {
             url_dialog: None,
             models_open: false,
             last_autosave: Instant::now(),
+            line_text: None,
         };
         if !app.player.has_audio_output() {
             app.error("Aucune sortie audio disponible : la lecture sera muette.");

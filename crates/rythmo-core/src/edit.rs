@@ -99,6 +99,26 @@ pub fn set_speaker(p: &mut Project, sel: Selection, speaker: u32) -> bool {
     }
 }
 
+/// Remplace le texte d'une réplique. Si le nombre de mots est inchangé, le timing de chaque mot
+/// est conservé ; sinon les mots sont répartis sur la durée de la réplique (à recaler ensuite).
+/// Renvoie vrai si le timing a été recalculé.
+pub fn set_line_text(p: &mut Project, line: usize, text: &str) -> bool {
+    let Some(l) = p.lines.get_mut(line) else { return false };
+    let new: Vec<&str> = text.split_whitespace().collect();
+    if new.is_empty() {
+        return false;
+    }
+    if new.len() == l.words.len() {
+        for (w, t) in l.words.iter_mut().zip(new) {
+            w.text = t.to_string();
+        }
+        false
+    } else {
+        *l = Line::from_text(l.speaker, text, l.start(), l.end());
+        true
+    }
+}
+
 /// Supprime un locuteur ; ses répliques passent au premier locuteur restant.
 pub fn remove_speaker(p: &mut Project, index: usize) {
     if index >= p.speakers.len() {
@@ -166,6 +186,17 @@ mod tests {
         let s = delete(&mut p, Selection::word(1, 0));
         assert_eq!(p.lines.len(), 1);
         assert_eq!(s, Selection::default());
+    }
+
+    #[test]
+    fn line_text_keeps_or_spreads_timing() {
+        let mut p = project();
+        assert!(!set_line_text(&mut p, 0, "one two three"));
+        assert_eq!(p.lines[0].words[1].start, 1.5);
+        assert!(set_line_text(&mut p, 0, "un deux trois quatre"));
+        let l = &p.lines[0];
+        assert_eq!(l.words.len(), 4);
+        assert!((l.start() - 1.0).abs() < 1e-9 && l.end() <= 2.3 + 1e-9);
     }
 
     #[test]

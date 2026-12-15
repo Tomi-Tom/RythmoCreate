@@ -35,6 +35,25 @@ pub struct Line {
 }
 
 impl Line {
+    /// Réplique dont les mots sont répartis sur [start, end] proportionnellement à leur longueur
+    /// (timing approximatif, à recaler ensuite sur l'audio).
+    pub fn from_text(speaker: u32, text: &str, start: Seconds, end: Seconds) -> Line {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let weight = |w: &str| w.chars().filter(|c| c.is_alphanumeric()).count().max(1) as f64 + 1.0;
+        let total: f64 = words.iter().map(|w| weight(w)).sum();
+        let mut t = start;
+        let words = words
+            .iter()
+            .map(|w| {
+                let d = (end - start).max(0.0) * weight(w) / total.max(1e-9);
+                let word = Word { text: (*w).to_string(), start: t, end: t + d * 0.92 };
+                t += d;
+                word
+            })
+            .collect();
+        Line { speaker, words }
+    }
+
     pub fn start(&self) -> Seconds {
         self.words.first().map_or(0.0, |w| w.start)
     }

@@ -26,8 +26,26 @@ impl RythmoApp {
         };
         let fps = self.fps();
         theme::section(ui, "Réplique", |ui| {
+            // Texte complet modifiable (validé par Entrée) : tampon propre à la réplique sélectionnée.
+            // Le tampon est réinitialisé si la réplique change par ailleurs (annulation, autre édition).
+            let current_text = self.project.lines[li].text();
+            if self.line_text.as_ref().map(|(i, orig, _)| (*i, orig.as_str())) != Some((li, current_text.as_str())) {
+                self.line_text = Some((li, current_text.clone(), current_text.clone()));
+            }
+            let mut apply = false;
+            if let Some((_, _, buf)) = self.line_text.as_mut() {
+                let te = ui.add(egui::TextEdit::multiline(buf).desired_rows(2).desired_width(f32::INFINITY).hint_text("Texte de la réplique"));
+                apply = te.lost_focus() && *buf != current_text;
+            }
+            if apply {
+                let text = self.line_text.as_ref().map(|(_, _, b)| b.clone()).unwrap_or_default();
+                self.snapshot();
+                if rythmo_core::edit::set_line_text(&mut self.project, li, &text) {
+                    self.sel.word = None;
+                    self.info("Nombre de mots modifié : mots répartis sur la réplique. Utilisez « Recaler » pour les caler sur la voix.");
+                }
+            }
             let line = &self.project.lines[li];
-            ui.label(RichText::new(line.text()).color(TEXT));
             ui.label(RichText::new(format!("{} – {}", fmt_tc(line.start(), fps), fmt_tc(line.end(), fps))).font(egui::FontId::monospace(11.5)).color(TEXT2));
             let current = line.speaker;
             let names: Vec<(u32, String)> = self.project.speakers.iter().map(|s| (s.id, s.name.clone())).collect();
@@ -47,6 +65,11 @@ impl RythmoApp {
                 if ui.button("Écouter").clicked() {
                     let l = &self.project.lines[li];
                     self.player.play_range((l.start() - 0.3).max(0.0), l.end() + 0.3);
+                }
+                if ui.add_enabled(!self.busy(), egui::Button::new("Recaler")).on_hover_text("Recale les mots de cette réplique sur la voix").clicked() {
+                    let l = &self.project.lines[li];
+                    let (a, b) = (l.start(), l.end());
+                    self.start_realign_range(a, b);
                 }
                 if ui.add_enabled(li > 0, egui::Button::new("Fusionner avec la précédente")).clicked() {
                     self.merge_with_previous();

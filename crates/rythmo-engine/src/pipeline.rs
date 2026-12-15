@@ -111,6 +111,23 @@ pub fn identify_speakers(project: &mut Project, audio_track: usize, num: Option<
     Ok(project.speakers.len())
 }
 
+/// Recale uniquement les répliques comprises dans [from, to] (n'extrait que l'audio utile).
+pub fn realign_range(project: &mut Project, from: f64, to: f64, audio_track: usize, use_gpu: bool, task: &mut Task) -> Result<usize> {
+    if !align::supports(&project.language) {
+        anyhow::bail!("pas de modèle de calage pour la langue « {} »", project.language);
+    }
+    let idx: Vec<usize> = (0..project.lines.len()).filter(|&i| project.lines[i].end() >= from && project.lines[i].start() <= to).collect();
+    let (Some(&first), Some(&last)) = (idx.first(), idx.last()) else { return Ok(0) };
+    // Marge autour des répliques, sans déborder sur les voisines.
+    let start = (project.lines[first].start() - 1.0).max(0.0);
+    let end = project.lines[last].end() + 1.0;
+    task.step("Extraction de l'audio…", None)?;
+    let pcm = AudioSource::new(&project.media, audio_track).range(start, Some(end - start)).pcm16k()?;
+    Aligner::load(&project.language, default_threads(), use_gpu, task)?.align(&mut project.lines[first..=last], &pcm, start, task)?;
+    project.normalize();
+    Ok(idx.len())
+}
+
 /// Recale les mots d'un projet existant (après import de sous-titres ou corrections).
 pub fn realign(project: &mut Project, audio_track: usize, use_gpu: bool, task: &mut Task) -> Result<()> {
     if !align::supports(&project.language) {
