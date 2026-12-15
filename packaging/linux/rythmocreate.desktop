@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RythmoCreate
+GenericName=Création de bandes rythmo
+Comment=Bandes rythmo pour le doublage, 100 % local
+Exec=AppRun %F
+Icon=rythmocreate
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;application/x-subrip;
+Terminal=false

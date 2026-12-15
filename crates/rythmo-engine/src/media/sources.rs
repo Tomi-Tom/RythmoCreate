@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 /// Binaire yt-dlp (surchargeable par `RYTHMO_YTDLP`).
 pub fn ytdlp_bin() -> String {
-    std::env::var("RYTHMO_YTDLP").unwrap_or_else(|_| "yt-dlp".into())
+    super::tool("RYTHMO_YTDLP", "yt-dlp")
 }
 
 pub fn is_url(input: &str) -> bool {

@@ -58,7 +58,13 @@ cocher au fur et à mesure, puis commit + push.
       du film (dérive éventuelle si fps variable / 23.976).
 - [ ] Chemins Windows avec espaces et accents (`C:\Users\...\Vidéos\Mon film.mkv`).
 
-## 5. Packaging Windows (plus tard, étape 5)
+## 5. Packaging Windows
+
+- [ ] S'inspirer de `packaging/linux/build-appimage.sh` (même logique : binaires + outils embarqués).
+- [ ] Outils embarqués à côté de `rythmo-app.exe` (ou dans `tools\`) : ils sont trouvés automatiquement
+      (`media::tool`) — `ffmpeg.exe`/`ffprobe.exe` (build gyan.dev « essentials ») et `yt-dlp.exe`.
+- [ ] Icône de l'exécutable : `assets/icon.png` → `.ico` (crate `winres` ou `embed-resource`).
+- [ ] Mentions de licences : `packaging/THIRD_PARTY.md` + licence GPL de ffmpeg.
 
 - [ ] Installeur (ex. `cargo-wix` / Inno Setup) incluant : `ffmpeg.exe`/`ffprobe.exe` (via `RYTHMO_FFMPEG`),
       les DLL onnxruntime (copiées par `ort` à côté de l'exe), et les DLL CUDA/cuDNN nécessaires

@@ -14,10 +14,27 @@ use std::process::Command;
 
 /// Nom des binaires ffmpeg (surchargeable par variables d'environnement, utile pour une version embarquée).
 pub fn ffmpeg_bin() -> String {
-    std::env::var("RYTHMO_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+    tool("RYTHMO_FFMPEG", "ffmpeg")
 }
 pub fn ffprobe_bin() -> String {
-    std::env::var("RYTHMO_FFPROBE").unwrap_or_else(|_| "ffprobe".into())
+    tool("RYTHMO_FFPROBE", "ffprobe")
+}
+
+/// Localise un outil externe : variable d'environnement, puis copie fournie avec le logiciel
+/// (à côté de l'exécutable, ou dans `tools/`), sinon le `PATH` du système.
+pub fn tool(env: &str, name: &str) -> String {
+    if let Ok(p) = std::env::var(env) {
+        return p;
+    }
+    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        for candidate in [dir.join(&file), dir.join("tools").join(&file)] {
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    name.to_string()
 }
 
 #[derive(Debug, Clone)]

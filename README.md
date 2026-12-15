@@ -35,7 +35,21 @@ cargo build --release
 ./target/release/rythmo demo -o demo.rythmo.json
 ./target/release/rythmo frame demo.rythmo.json -t 5.3 -o frame.png
 ./target/release/rythmo export demo.rythmo.json -v film.mp4 --burned sortie.mp4 --band bande.mov --start 0 --duration 12
+./target/release/rythmo analyze film.mkv -o projet.json --isolate        # ou une adresse YouTube (yt-dlp)
+./target/release/rythmo import-subs film.srt -m film.mkv -o projet.json --speakers
+./target/release/rythmo export-subs projet.json -o film.vtt --names
+./target/release/rythmo models --download all                            # tout préparer pour le hors-ligne
 ```
+
+## Paquet Linux (AppImage)
+
+```sh
+packaging/linux/build-appimage.sh          # ajoute --cuda pour une version GPU NVIDIA
+```
+
+Le script télécharge dans `target/packaging-cache` un ffmpeg statique, yt-dlp et appimagetool, puis produit
+`target/RythmoCreate-x86_64.AppImage` (application ; `./RythmoCreate-x86_64.AppImage cli …` pour la ligne de commande).
+Détails des composants tiers : [packaging/THIRD_PARTY.md](packaging/THIRD_PARTY.md).
 
 ## Licence
 
