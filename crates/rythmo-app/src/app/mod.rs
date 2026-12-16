@@ -35,7 +35,7 @@ pub(crate) use crate::player::Player;
 pub(crate) use crate::preview;
 pub(crate) use crate::settings::{autosave_path, Settings};
 pub(crate) use crate::theme::{self, ACCENT, BG0, BG1, BG2, LINE, OK, PLAYHEAD, TEXT, TEXT2};
-pub(crate) use crate::timeline::{fmt_tc, Selection, Timeline};
+pub(crate) use crate::timeline::{fmt_tc, parse_tc, Selection, Timeline};
 pub(crate) use crate::waveform;
 pub(crate) use egui::{Color32, ColorImage, CornerRadius, Key, Margin, RichText, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
 pub(crate) use rythmo_core::{BandFont, Layout, Line, Project, Rgba, PRESETS};

@@ -65,6 +65,8 @@ impl RythmoApp {
         let mut apply: Option<(usize, String)> = None;
         let mut set_speaker: Option<(usize, u32)> = None;
         let mut play: Option<usize> = None;
+        // (réplique, entrée, sortie, mémoriser l'état pour l'annulation)
+        let mut retime: Option<(usize, f64, f64, bool)> = None;
 
         scroll.show_rows(ui, ROW_H, self.project.lines.len(), |ui, range| {
             for li in range {
@@ -76,8 +78,8 @@ impl RythmoApp {
                 egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(3)).inner_margin(Margin::symmetric(6, 2)).show(ui, |ui| {
                     ui.set_height(ROW_H - 4.0);
                     ui.horizontal(|ui| {
-                        // Timecode : clic = aller à la réplique.
-                        let tc = ui.add(egui::Button::new(RichText::new(fmt_tc(line.start(), fps)).font(egui::FontId::monospace(12.0)).color(if hit { ACCENT } else { TEXT2 })).frame(false));
+                        // Numéro : clic = aller à la réplique.
+                        let tc = ui.add(egui::Button::new(RichText::new(format!("{:>4}", li + 1)).font(egui::FontId::monospace(12.0)).color(if hit { ACCENT } else { TEXT2 })).frame(false));
                         if tc.on_hover_text("Aller à cette réplique").clicked() {
                             seek = Some((li, line.start()));
                         }
@@ -92,6 +94,21 @@ impl RythmoApp {
                         });
                         if ui.small_button("▶").on_hover_text("Écouter la réplique").clicked() {
                             play = Some(li);
+                        }
+                        // Entrée / sortie : glisser ou saisir (secondes). L'entrée déplace la réplique,
+                        // la sortie l'étire ; les mots suivent.
+                        let (s0, e0) = (line.start(), line.end());
+                        let (mut s1, mut e1) = (s0, e0);
+                        let tc = |x: f64, _: std::ops::RangeInclusive<usize>| fmt_tc(x, fps);
+                        let parse = |t: &str| parse_tc(t, fps);
+                        let rs = ui.add(egui::DragValue::new(&mut s1).speed(0.01).range(0.0..=f64::MAX).custom_formatter(tc).custom_parser(parse)).on_hover_text("Entrée : déplace la réplique");
+                        let re = ui.add(egui::DragValue::new(&mut e1).speed(0.01).range(s0 + 0.05..=f64::MAX).custom_formatter(tc).custom_parser(parse)).on_hover_text("Sortie : étire ou resserre la réplique");
+                        // Une seule étape d'annulation par glissement (au début), ou par saisie.
+                        let first = |r: &egui::Response| r.drag_started() || !r.dragged();
+                        if s1 != s0 {
+                            retime = Some((li, s1, s1 + (e0 - s0), first(&rs)));
+                        } else if e1 != e0 {
+                            retime = Some((li, s0, e1, first(&re)));
                         }
                         // Texte : tampon propre à la ligne en cours de modification.
                         let mut text = match &self.script.editing {
@@ -122,10 +139,10 @@ impl RythmoApp {
         });
 
         if let Some((li, text)) = apply {
-            self.snapshot();
-            if edit::set_line_text(&mut self.project, li, &text) {
-                self.info("Nombre de mots modifié : mots répartis sur la réplique. Cliquez « Recaler » dans Édition pour les caler sur la voix.");
-            }
+            self.apply_line_text(li, &text);
+        }
+        if let Some((li, a, b, snapshot)) = retime {
+            self.apply_line_timing(li, a, b, snapshot);
         }
         if let Some((li, id)) = set_speaker {
             self.sel = Selection { line: Some(li), word: None };

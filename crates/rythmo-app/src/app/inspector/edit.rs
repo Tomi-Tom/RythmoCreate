@@ -39,14 +39,33 @@ impl RythmoApp {
             }
             if apply {
                 let text = self.line_text.as_ref().map(|(_, _, b)| b.clone()).unwrap_or_default();
-                self.snapshot();
-                if rythmo_core::edit::set_line_text(&mut self.project, li, &text) {
-                    self.sel.word = None;
-                    self.info("Nombre de mots modifié : mots répartis sur la réplique. Utilisez « Recaler » pour les caler sur la voix.");
+                self.apply_line_text(li, &text);
+            }
+            if li >= self.project.lines.len() {
+                return;
+            }
+            // Entrée / sortie de la réplique : l'entrée la déplace, la sortie l'étire.
+            let (s0, e0) = (self.project.lines[li].start(), self.project.lines[li].end());
+            let (mut s1, mut e1) = (s0, e0);
+            let mut retime = None;
+            theme::row(ui, "Entrée", |ui| {
+                let r = ui.add(egui::DragValue::new(&mut s1).speed(0.01).range(0.0..=f64::MAX).custom_formatter(|x, _| fmt_tc(x, fps)).custom_parser(|t| parse_tc(t, fps)));
+                if s1 != s0 {
+                    retime = Some((s1, s1 + (e0 - s0), r.drag_started() || !r.dragged()));
                 }
+            });
+            theme::row(ui, "Sortie", |ui| {
+                let r = ui.add(egui::DragValue::new(&mut e1).speed(0.01).range(s0 + 0.05..=f64::MAX).custom_formatter(|x, _| fmt_tc(x, fps)).custom_parser(|t| parse_tc(t, fps)));
+                if e1 != e0 {
+                    retime = Some((s0, e1, r.drag_started() || !r.dragged()));
+                }
+            });
+            if let Some((a, b, snap)) = retime {
+                self.apply_line_timing(li, a, b, snap);
+                return;
             }
             let line = &self.project.lines[li];
-            ui.label(RichText::new(format!("{} – {}", fmt_tc(line.start(), fps), fmt_tc(line.end(), fps))).font(egui::FontId::monospace(11.5)).color(TEXT2));
+            ui.label(RichText::new(format!("Durée {:.2} s", line.end() - line.start())).small().color(TEXT2));
             let current = line.speaker;
             let names: Vec<(u32, String)> = self.project.speakers.iter().map(|s| (s.id, s.name.clone())).collect();
             let mut chosen = current;
@@ -81,6 +100,7 @@ impl RythmoApp {
         theme::section(ui, "Mot", |ui| {
             let mut w = self.project.lines[li].words[wi].clone();
             let mut snap = false;
+            let mut split_text: Option<String> = None;
             theme::row(ui, "Texte", |ui| {
                 let te = ui.add(egui::TextEdit::singleline(&mut w.text).desired_width(f32::INFINITY));
                 if self.focus_word_text {
@@ -89,6 +109,10 @@ impl RythmoApp {
                 }
                 if te.gained_focus() {
                     snap = true;
+                }
+                // Plusieurs mots saisis : découpage en vrais mots (puis recalage) en quittant le champ.
+                if te.lost_focus() && w.text.split_whitespace().count() != 1 {
+                    split_text = Some(w.text.clone());
                 }
             });
             let frame = 1.0 / fps.max(1.0);
@@ -115,6 +139,10 @@ impl RythmoApp {
             theme::row(ui, "Durée", |ui| ui.label(RichText::new(format!("{:.3} s · {} images", w.duration(), (w.duration() * fps).round())).color(TEXT2)));
             if snap {
                 self.snapshot();
+            }
+            if let Some(text) = split_text {
+                self.apply_word_text(&text);
+                return;
             }
             if w != self.project.lines[li].words[wi] {
                 self.project.lines[li].words[wi] = w;

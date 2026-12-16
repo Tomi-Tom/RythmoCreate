@@ -16,6 +16,8 @@ pub use rythmo_core::edit::Selection;
 #[derive(Clone, Copy, PartialEq)]
 enum DragKind {
     Move,
+    /// Toute la réplique (attrapée entre ses mots).
+    MoveLine,
     Start,
     End,
     Scrub,
@@ -74,6 +76,20 @@ fn nice_step(px_per_sec: f32) -> f64 {
 }
 
 /// Timecode HH:MM:SS:FF (images) au format des outils de montage.
+/// Lit un timecode saisi : « HH:MM:SS:II », « MM:SS », « SS,ss » ou des secondes.
+pub fn parse_tc(text: &str, fps: f64) -> Option<f64> {
+    let t = text.trim().replace(',', ".");
+    let parts: Vec<&str> = t.split(':').collect();
+    let num = |s: &str| s.trim().parse::<f64>().ok();
+    match parts.as_slice() {
+        [s] => num(s),
+        [m, s] => Some(num(m)? * 60.0 + num(s)?),
+        [h, m, s] => Some(num(h)? * 3600.0 + num(m)? * 60.0 + num(s)?),
+        [h, m, s, f] => Some(num(h)? * 3600.0 + num(m)? * 60.0 + num(s)? + num(f)? / fps.max(1.0)),
+        _ => None,
+    }
+}
+
 pub fn fmt_tc(t: f64, fps: f64) -> String {
     let fps = if fps > 1.0 { fps } else { 25.0 };
     let t = t.max(0.0);
@@ -181,6 +197,7 @@ impl Timeline {
         // Mots
         let lane_rect = |lane: u32| Rect::from_min_size(Pos2::new(rect.left(), lanes_top + lane as f32 * LANE_H), Vec2::new(rect.width(), LANE_H - 4.0));
         let mut hits: Vec<(Rect, usize, usize)> = Vec::new();
+        let mut line_hits: Vec<(Rect, usize)> = Vec::new();
         for (li, line) in project.lines.iter().enumerate() {
             if line.end() < self.view_start - 1.0 || line.start() > self.view_start + view_len + 1.0 {
                 continue;
@@ -191,6 +208,7 @@ impl Timeline {
             let lr = lane_rect(lane);
             let line_sel = sel.line == Some(li);
             let lr_line = Rect::from_x_y_ranges(x_of(line.start()) - 3.0..=x_of(line.end()) + 3.0, lr.y_range());
+            line_hits.push((lr_line, li));
             painter.rect_filled(lr_line, 3.0, c32(color, if line_sel { 45 } else { 22 }));
             if line_sel {
                 painter.rect_stroke(lr_line, 3.0, Stroke::new(1.0, c32(color, 160)), StrokeKind::Inside);
@@ -233,6 +251,7 @@ impl Timeline {
             match hit_at(p).map(|h| h.0) {
                 Some(DragKind::Start) | Some(DragKind::End) => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
                 Some(DragKind::Move) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
+                _ if line_hits.iter().any(|(r, _)| r.contains(p)) => ui.ctx().set_cursor_icon(CursorIcon::Move),
                 _ => {}
             }
         }
@@ -249,6 +268,12 @@ impl Timeline {
                     *sel = Selection { line: Some(li), word: Some(wi) };
                     out.begin_edit = true;
                     Some(Drag { kind, line: li, word: wi, orig: (w.start, w.end), grab_t: t_of(p.x) })
+                } else if let Some(&(_, li)) = line_hits.iter().rev().find(|(r, _)| r.contains(p)) {
+                    // Entre les mots : on déplace toute la réplique.
+                    let l = &project.lines[li];
+                    *sel = Selection { line: Some(li), word: None };
+                    out.begin_edit = true;
+                    Some(Drag { kind: DragKind::MoveLine, line: li, word: 0, orig: (l.start(), l.end()), grab_t: t_of(p.x) })
                 } else {
                     out.seek = Some(t_of(p.x).max(0.0));
                     Some(Drag { kind: DragKind::Scrub, line: 0, word: 0, orig: (0.0, 0.0), grab_t: 0.0 })
@@ -261,6 +286,19 @@ impl Timeline {
                 match d.kind {
                     DragKind::Scrub => out.seek = Some(t.max(0.0)),
                     DragKind::Range => self.range = Some((d.grab_t.min(t).max(0.0), d.grab_t.max(t))),
+                    DragKind::MoveLine => {
+                        // Décalage direct (sans retri pendant le glissement : l'index reste valable).
+                        let target = (d.orig.0 + (t - d.grab_t)).max(0.0);
+                        let line = &mut project.lines[d.line];
+                        let delta = target - line.start();
+                        if delta.abs() > 1e-9 {
+                            for w in &mut line.words {
+                                w.start += delta;
+                                w.end += delta;
+                            }
+                            out.changed = true;
+                        }
+                    }
                     _ => {
                         let line = &project.lines[d.line];
                         let prev_end = if d.word > 0 { line.words[d.word - 1].end } else { f64::NEG_INFINITY };
@@ -292,6 +330,13 @@ impl Timeline {
             }
         }
         if resp.drag_stopped() {
+            if let Some(Drag { kind: DragKind::MoveLine, line, .. }) = self.drag {
+                // Fin du déplacement : remise en ordre et réplique toujours sélectionnée.
+                let start = project.lines[line].start();
+                project.normalize();
+                sel.line = project.lines.iter().position(|l| (l.start() - start).abs() < 1e-9);
+                sel.word = None;
+            }
             if let Some(Drag { kind: DragKind::Range, .. }) = self.drag {
                 if let Some((a, b)) = self.range {
                     if b - a < 0.1 {

@@ -119,6 +119,53 @@ pub fn set_line_text(p: &mut Project, line: usize, text: &str) -> bool {
     }
 }
 
+/// Remplace le texte d'un mot. Si plusieurs mots sont saisis, le mot est découpé et la durée
+/// d'origine répartie entre eux (jamais un « mot » contenant des espaces). Renvoie la sélection.
+pub fn set_word_text(p: &mut Project, sel: Selection, text: &str) -> Selection {
+    let (Some(l), Some(w)) = (sel.line, sel.word) else { return sel };
+    let Some(line) = p.lines.get_mut(l) else { return sel };
+    if w >= line.words.len() {
+        return sel;
+    }
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    match parts.len() {
+        0 => {
+            line.words.remove(w);
+            if line.words.is_empty() {
+                p.lines.remove(l);
+                return Selection::default();
+            }
+            Selection::word(l, w.min(line.words.len() - 1))
+        }
+        1 => {
+            line.words[w].text = parts[0].to_string();
+            sel
+        }
+        _ => {
+            let old = line.words.remove(w);
+            let pieces = Line::from_text(line.speaker, text, old.start, old.end).words;
+            for (k, piece) in pieces.into_iter().enumerate() {
+                line.words.insert(w + k, piece);
+            }
+            sel
+        }
+    }
+}
+
+/// Place une réplique sur [start, end] : les mots suivent proportionnellement
+/// (changer seulement le début déplace la réplique, changer la fin l'étire ou la resserre).
+pub fn set_line_timing(p: &mut Project, line: usize, start: Seconds, end: Seconds) {
+    let Some(l) = p.lines.get_mut(line) else { return };
+    let (s0, e0) = (l.start(), l.end());
+    let (start, end) = (start.max(0.0), end.max(start.max(0.0) + 0.05));
+    let k = if e0 > s0 { (end - start) / (e0 - s0) } else { 1.0 };
+    for w in &mut l.words {
+        w.start = start + (w.start - s0) * k;
+        w.end = start + (w.end - s0) * k;
+    }
+    p.normalize();
+}
+
 /// Indices des répliques contenant `find` (insensible à la casse si `ignore_case`).
 pub fn find_lines(p: &Project, find: &str, ignore_case: bool) -> Vec<usize> {
     if find.is_empty() {
@@ -307,6 +354,28 @@ mod tests {
         // Un mot devient deux : répartition sur la réplique.
         replace_all(&mut p, "quatre", "quatre cinq", false);
         assert_eq!(p.lines[1].words.len(), 2);
+    }
+
+    #[test]
+    fn sentence_typed_in_word_is_split() {
+        let mut p = project();
+        let s = set_word_text(&mut p, Selection::word(0, 1), "deux et demi");
+        assert_eq!(s, Selection::word(0, 1));
+        assert_eq!(p.lines[0].text(), "un deux et demi trois");
+        let w = &p.lines[0].words;
+        assert!((w[1].start - 1.5).abs() < 1e-9 && w[3].end <= 1.8 + 1e-9 && w[2].start > w[1].start);
+    }
+
+    #[test]
+    fn line_timing_moves_and_stretches() {
+        let mut p = project();
+        // Déplacement : même durée.
+        set_line_timing(&mut p, 0, 2.0, 3.3);
+        assert!((p.lines[0].start() - 2.0).abs() < 1e-9 && (p.lines[0].end() - 3.3).abs() < 1e-9);
+        // Étirement ×2.
+        set_line_timing(&mut p, 0, 2.0, 4.6);
+        let w = &p.lines[0].words;
+        assert!((w[1].start - 3.0).abs() < 1e-9, "{}", w[1].start);
     }
 
     #[test]
